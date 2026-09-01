@@ -1,0 +1,93 @@
+{
+  "schema_version": 2,
+  "detected_language": null,
+  "user_description": null,
+  "project_brief": null,
+  "confirmed": false,
+  "user_confirmed": false,
+  "audit": null,
+  "project_proposal": {
+    "overview": [
+      { "id": "ov1", "question": "What is the name of the project?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ov2", "question": "What problem does this project solve?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ov3", "question": "Who is the target audience?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ov4", "question": "What is the main goal of the project?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ov5", "question": "What makes this project different from similar ones?", "answer": null, "sufficient": null, "consistent": null, "issues": [] }
+    ],
+    "functional_requirements": [
+      { "id": "fr1", "question": "What features should the system have?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "fr2", "question": "What can the user do with the system?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "fr3", "question": "What data does the system need to store?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "fr4", "question": "What actions can each user role perform?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "fr5", "question": "Are there any specific workflows or processes?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "fr6", "question": "What happens when an error occurs?", "answer": null, "sufficient": null, "consistent": null, "issues": [] }
+    ],
+    "non_functional_requirements": [
+      { "id": "nfr1", "question": "How fast should the system respond?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "nfr2", "question": "How many users should it support simultaneously?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "nfr3", "question": "What level of security is needed?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "nfr4", "question": "Does it need to work on mobile devices?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "nfr5", "question": "What browsers should be supported?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "nfr6", "question": "What is the expected uptime?", "answer": null, "sufficient": null, "consistent": null, "issues": [] }
+    ],
+    "user_interface": [
+      { "id": "ui1", "question": "What pages or screens are needed?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ui2", "question": "What is the color scheme / theme?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ui3", "question": "What language should the UI be in?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ui4", "question": "Should it be dark mode or light mode?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ui5", "question": "What layout style do you prefer?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ui6", "question": "Are there any reference designs or examples?", "answer": null, "sufficient": null, "consistent": null, "issues": [] }
+    ],
+    "technology_stack": [
+      { "id": "ts1", "question": "What programming language should be used?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ts2", "question": "What framework or library should be used?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ts3", "question": "What database should be used?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ts4", "question": "What hosting platform should be used?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ts5", "question": "Are there any specific APIs to integrate?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ts6", "question": "Should it be a web app, mobile app, or desktop app?", "answer": null, "sufficient": null, "consistent": null, "issues": [] }
+    ],
+    "data_model": [
+      { "id": "dm1", "question": "What entities (tables) are needed?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "dm2", "question": "What fields does each entity have?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "dm3", "question": "What are the relationships between entities?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "dm4", "question": "Are there any specific data validation rules?", "answer": null, "sufficient": null, "consistent": null, "issues": [] }
+    ],
+    "security": [
+      { "id": "sec1", "question": "What type of authentication is needed?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "sec2", "question": "What permissions should each role have?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "sec3", "question": "Is encryption required for any data?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "sec4", "question": "Are there any compliance requirements (GDPR, HIPAA)?", "answer": null, "sufficient": null, "consistent": null, "issues": [] }
+    ],
+    "content_and_design": [
+      { "id": "cd1", "question": "What text content should be on each page?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "cd2", "question": "Are there any images, logos, or media files?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "cd3", "question": "What fonts should be used?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "cd4", "question": "What icons should be used?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "cd5", "question": "Are there any animations or transitions?", "answer": null, "sufficient": null, "consistent": null, "issues": [] }
+    ],
+    "deployment": [
+      { "id": "dep1", "question": "Where will the project be deployed?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "dep2", "question": "How will updates be deployed?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "dep3", "question": "Who will maintain the project?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "dep4", "question": "What is the expected lifespan?", "answer": null, "sufficient": null, "consistent": null, "issues": [] }
+    ],
+    "timeline_and_budget": [
+      { "id": "tb1", "question": "What is the deadline?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "tb2", "question": "What is the budget?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "tb3", "question": "Are there any milestones?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "tb4", "question": "What is the priority of each feature?", "answer": null, "sufficient": null, "consistent": null, "issues": [] }
+    ],
+    "references": [
+      { "id": "ref1", "question": "Are there any similar projects to reference?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ref2", "question": "Are there any design mockups?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ref3", "question": "Are there any wireframes?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "ref4", "question": "Are there any existing codebases to build upon?", "answer": null, "sufficient": null, "consistent": null, "issues": [] }
+    ],
+    "constraints": [
+      { "id": "con1", "question": "What are the technical limitations?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "con2", "question": "What assumptions are being made?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "con3", "question": "What are the known risks?", "answer": null, "sufficient": null, "consistent": null, "issues": [] },
+      { "id": "con4", "question": "What is out of scope?", "answer": null, "sufficient": null, "consistent": null, "issues": [] }
+    ]
+  }
+}

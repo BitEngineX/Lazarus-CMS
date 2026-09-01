@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "source": {
+    "blueprint_path": null,
+    "project_name": null,
+    "compiled_at": null,
+    "compiler_version": null
+  },
+  "target": {
+    "profile": null,
+    "stack": {},
+    "frozen": []
+  },
+  "overrides": [],
+  "gaps": [],
+  "cycles": [],
+  "synthesized": [],
+  "symbols": {},
+  "instructions": [],
+  "todo": [],
+  "stats": {
+    "instructions": 0,
+    "files": 0,
+    "checks": 0,
+    "est_tokens": 0
+  },
+  "validation": {
+    "status": "not run",
+    "checked_at": null,
+    "issues": []
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "source": {
+    "proposal_path": null,
+    "project_name": null,
+    "project_type": null,
+    "proposal_score": null,
+    "built_at": null
+  },
+  "progress": {
+    "completed": [],
+    "failed": {},
+    "calls_used": 0,
+    "updated_at": null
+  },
+  "design_context": null,
+  "architecture": {
+    "style": null,
+    "layers": [],
+    "modules": []
+  },
+  "enums": [],
+  "classes": [],
+  "data_model": {
+    "tables": []
+  },
+  "ui": {
+    "screens": []
+  },
+  "api": {
+    "endpoints": []
+  },
+  "use_cases": [],
+  "validation": {
+    "status": "not run",
+    "checked_at": null,
+    "issues": []
+  }
+}

@@ -1,0 +1,762 @@
+"""Web Application - Flask UI"""
+import hmac
+import json
+import secrets
+import threading
+import time
+from collections import OrderedDict
+from pathlib import Path, PurePath
+
+import requests
+from flask import (Flask, jsonify, redirect, render_template, request, session,
+                   url_for)
+
+from .. import __version__
+from ..core.config import Config
+from ..core.memory import Memory
+from ..modules import jobs, session as chat_session
+
+# Extensions the static catch-all is allowed to serve out of the output dir.
+ALLOWED_EXT = {".css", ".js", ".html", ".png", ".jpg", ".jpeg", ".svg",
+               ".ico", ".gif", ".webp", ".woff", ".woff2", ".json", ".txt"}
+
+CONTENT_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+}
+
+TEXT_EXT = {".css", ".js", ".html", ".json", ".txt", ".svg"}
+
+# How much of a running job's log the poll route ships. The job keeps 500
+# lines; sending all of them every two seconds would move a lot of text to
+# show a progress line.
+POLL_LOG_LINES = 12
+
+# How many finished-job ids the dedupe set remembers. One entry per job, a
+# few jobs per build, and a process that stays up for weeks -- without a bound
+# this set would grow forever for no purpose: the only question it answers is
+# "have I seen this id before?" and ids are never reused.
+RECORDED_MAX = 1000
+
+
+class _RecentSet:
+    """A set that forgets its oldest entries beyond a bound.
+
+    Job ids are collected once each so a finished reply is recorded exactly
+    once no matter how many polls arrive. Nothing about an id is needed after
+    that, so the set is a short memory, not a ledger: the oldest entries fall
+    off first (LRU), and memory stays bounded no matter how long the process
+    lives.
+    """
+
+    def __init__(self, maxlen=RECORDED_MAX):
+        self.maxlen = maxlen
+        self._items: "OrderedDict[str, None]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def add(self, key) -> bool:
+        """True when `key` was new, False when it was already remembered."""
+        with self._lock:
+            if key in self._items:
+                self._items.move_to_end(key)
+                return False
+            self._items[key] = None
+            while len(self._items) > self.maxlen:
+                self._items.popitem(last=False)
+            return True
+
+    def __len__(self):
+        with self._lock:
+            return len(self._items)
+
+# Simple brute-force guard for the login form, persisted to disk so a
+# Lazarus restart does not reset a throttle.
+LOGIN_MAX_ATTEMPTS = 8
+LOGIN_WINDOW = 300  # seconds
+
+# /api/chat is the one route that spends money, so it gets its own limiter:
+# a token bucket of 10 requests per minute per client. Generous for a human
+# at a keyboard, a ceiling for a script.
+CHAT_RATE = 10 / 60.0     # tokens per second
+CHAT_BURST = 10           # capacity
+
+
+class LoginGuard:
+    """Per-IP failed-login tracker.
+
+    Persisted to disk so a restart cannot be used to clear a throttle, and
+    proxy-aware: when the operator has set `trust_proxy` in the config, the
+    client identity comes from X-Forwarded-For instead of the socket address
+    (which would be the proxy's for every user).
+    """
+
+    def __init__(self, max_attempts=LOGIN_MAX_ATTEMPTS, window=LOGIN_WINDOW,
+                 path=None):
+        self.max_attempts = max_attempts
+        self.window = window
+        self.path = path or (Path.home() / ".lazarus" / "guard.json")
+        self._attempts = self._load()
+
+    def _load(self):
+        try:
+            data = json.loads(self.path.read_text("utf-8"))
+            if not isinstance(data, dict):
+                return {}
+            now = time.time()
+            return {k: [t for t in v if now - t < self.window]
+                    for k, v in data.items() if isinstance(v, list)}
+        except (OSError, ValueError):
+            return {}
+
+    def _save(self):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._attempts), "utf-8")
+            tmp.replace(self.path)
+        except OSError:
+            pass  # a guard that cannot write still guards in memory
+
+    def _prune(self):
+        now = time.time()
+        for ip in [k for k, v in self._attempts.items()]:
+            recent = [t for t in self._attempts[ip] if now - t < self.window]
+            if recent:
+                self._attempts[ip] = recent
+            else:
+                del self._attempts[ip]
+
+    def is_limited(self, ip):
+        recent = [t for t in self._attempts.get(ip, [])
+                  if time.time() - t < self.window]
+        self._attempts[ip] = recent
+        return len(recent) >= self.max_attempts
+
+    def record(self, ip):
+        self._attempts.setdefault(ip, []).append(time.time())
+        self._prune()
+        self._save()
+
+    def reset(self, ip):
+        self._attempts.pop(ip, None)
+        self._save()
+
+
+class TokenBucket:
+    """Minimal in-memory token bucket, keyed by client identity."""
+
+    def __init__(self, rate, capacity):
+        self.rate = rate
+        self.capacity = capacity
+        self._buckets = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key):
+        now = time.time()
+        with self._lock:
+            tokens, last = self._buckets.get(key, (self.capacity, now))
+            tokens = min(self.capacity, tokens + (now - last) * self.rate)
+            if tokens >= 1:
+                self._buckets[key] = (tokens - 1, now)
+                return True
+            self._buckets[key] = (tokens, now)
+            return False
+
+
+def _safe_output_path(output_dir, filename):
+    """Resolve filename inside output_dir, refusing traversal and bad extensions."""
+    ext = PurePath(filename).suffix.lower()
+    if ext not in ALLOWED_EXT:
+        return None
+    try:
+        base = output_dir.resolve()
+        target = (base / filename).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if base != target and base not in target.parents:
+        return None
+    if not target.is_file():
+        return None
+    return target
+
+
+def _progress(snap):
+    """
+    One line describing a running job, for the chat bubble.
+
+    Names and counts only, and no language of its own: `label` is the stage
+    ("proposal", "build") and `now` is whatever step the worker last announced.
+    """
+    parts = [snap.get("label") or snap.get("kind") or "working"]
+    if snap.get("total"):
+        parts.append(f"{snap.get('done', 0)}/{snap['total']}")
+    if snap.get("now"):
+        parts.append(snap["now"])
+    return " · ".join(parts)
+
+
+def _serve(path):
+    ext = path.suffix.lower()
+    ct = CONTENT_TYPES.get(ext, "application/octet-stream")
+    headers = {"Content-Type": ct}
+    # CSP and nosniff for generated HTML
+    if ext == ".html":
+        headers["Content-Security-Policy"] = "default-src 'self'"
+        headers["X-Content-Type-Options"] = "nosniff"
+    # Serve SVG as download to prevent inline script execution
+    if ext == ".svg":
+        headers["Content-Disposition"] = 'attachment; filename="' + path.name + '"'
+    if ext in TEXT_EXT:
+        return path.read_text("utf-8"), 200, headers
+    return path.read_bytes(), 200, headers
+
+
+def create_app():
+    app = Flask(__name__)
+    boot_config = Config()
+    # Secret key lives in the user's own config, never hardcoded in the package.
+    app.secret_key = boot_config.data["secret_key"]
+    # Explicit cookie hardening: the session cookie is HTTP-only (no script
+    # ever needs it) and SameSite=Lax keeps it off cross-site requests, which
+    # is the browser-level half of the CSRF defence.
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    guard = LoginGuard()
+    app.extensions["lazarus_login_guard"] = guard
+    chat_limiter = TokenBucket(CHAT_RATE, CHAT_BURST)
+    app.extensions["lazarus_chat_limiter"] = chat_limiter
+
+    # ===== CSRF =====
+    # Every state-changing request from a logged-in session, and the two
+    # public login/setup forms, must carry a token that lives in the session.
+    # The token is minted lazily on first render, injected into every template
+    # as `csrf_token`, posted back as a hidden form field or the
+    # X-CSRF-Token header (the JS fetch wrapper in base.html adds it), and
+    # compared here with hmac so a cross-site request without the token is
+    # rejected before it reaches a route.
+    CSRF_FIELD = "csrf_token"
+    CSRF_HEADER = "X-CSRF-Token"
+    PUBLIC_POST_ROUTES = ("/admin/login", "/admin/setup")
+
+    def _csrf_token() -> str:
+        token = session.get(CSRF_FIELD)
+        if not token:
+            token = secrets.token_urlsafe(32)
+            session[CSRF_FIELD] = token
+        return token
+
+    @app.before_request
+    def csrf_protect():
+        if request.method != "POST":
+            return None
+        # Login and setup are public POSTs that still mutate state, so they
+        # are protected. Every other POST is only worth CSRF-protecting once
+        # it carries a session; an unauthenticated one is rejected by the
+        # route's own login guard (401) and must not be told anything else.
+        if not session.get("logged_in") and request.path not in PUBLIC_POST_ROUTES:
+            return None
+        expected = session.get(CSRF_FIELD)
+        supplied = request.headers.get(CSRF_HEADER)
+        if not supplied:
+            supplied = request.form.get(CSRF_FIELD)
+        if not supplied:
+            payload = request.get_json(silent=True)
+            if isinstance(payload, dict):
+                supplied = payload.get(CSRF_FIELD)
+        if (not expected or not supplied
+                or not hmac.compare_digest(str(expected), str(supplied))):
+            return jsonify({"error": "CSRF token missing or invalid"}), 400
+        return None
+
+    def cfg():
+        """Fresh config every request so saved settings take effect immediately."""
+        return Config()
+
+    def client_ip():
+        """The address to throttle, honouring X-Forwarded-For only when the
+        operator has opted in -- blindly trusting it lets a client choose its
+        own identity, which would defeat both guards."""
+        config = cfg()
+        if config.data.get("trust_proxy"):
+            xff = request.headers.get("X-Forwarded-For", "")
+            if xff:
+                return xff.split(",")[0].strip()
+        return request.remote_addr or "unknown"
+
+    def require_login():
+        return bool(session.get("logged_in"))
+
+    # The chat page loads its history on open, so every visible line has to be
+    # recorded somewhere. The demo did it inside its pipeline; the session
+    # deliberately does not, because a stage's reply is produced on a worker
+    # thread and only becomes a chat message when a route hands it to the page.
+    recorded = _RecentSet()
+
+    def _remember(role, text):
+        if text:
+            Memory().save_message(role, text)
+
+    def _remember_once(job_id, text):
+        """
+        Record a finished job's reply the first time anyone collects it.
+
+        The page polls every couple of seconds and keeps polling until it sees
+        a finished state, so without this the same reply would be appended to
+        the history on every poll that arrives after the job ends.
+        """
+        if recorded.add(job_id):
+            _remember("assistant", text)
+
+    def _collect_finished():
+        """
+        Record the replies of jobs nobody was polling when they finished.
+
+        A poll records the reply it collects, which works right up until the
+        browser stops polling: a reload, a closed tab, a laptop lid, a dropped
+        connection. A blueprint takes fifteen minutes, so that is not an edge
+        case -- and the stage still finished, so the transcript ends on a bare
+        progress line and the reply it produced is gone for good. `_remember_once`
+        keeps this from double-recording whatever a poll already collected.
+        """
+        for job in jobs.registry.finished():
+            reply = (job.result or {}).get("response") if job.result else ""
+            if not reply and job.error:
+                reply = f"❌ {job.error}"
+            _remember_once(job.id, reply)
+
+    @app.context_processor
+    def inject_version():
+        """`version` in every template, without any route having to pass it.
+
+        Passing it per-route is how a version box goes stale: the route that
+        forgets is invisible until someone reads the rendered page and
+        notices the number is a release behind. There is one version, so
+        there is one place it comes from.
+        """
+        return {"version": __version__}
+
+    @app.context_processor
+    def inject_csrf():
+        """`csrf_token` in every template. Minting it here also creates the
+        session entry a form's POST will be checked against."""
+        return {"csrf_token": _csrf_token()}
+
+    @app.after_request
+    def no_cache(response):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        return response
+
+    # ===== PUBLIC =====
+
+    @app.route("/")
+    def index():
+        config = cfg()
+        index_file = config.output_dir / "index.html"
+        if index_file.is_file():
+            return _serve(index_file)
+        return render_template("index.html", sites=[])
+
+    @app.route("/preview/<path:filename>")
+    def preview(filename):
+        """Serve a generated file from the output dir (used by admin 'view')."""
+        path = _safe_output_path(cfg().output_dir, filename)
+        if path is None:
+            return "Not found", 404
+        return _serve(path)
+
+    # ===== FIRST-TIME SETUP =====
+
+    @app.route("/admin/setup", methods=["GET", "POST"])
+    def setup():
+        config = cfg()
+        if not config.data.get("is_first_run", False):
+            return redirect(url_for("login"))
+
+        if request.method == "POST":
+            gen_user = request.form.get("gen_username", "")
+            gen_pass = request.form.get("gen_password", "")
+            new_user = request.form.get("new_username", "").strip()
+            new_pass = request.form.get("new_password", "").strip()
+
+            if not config.login(gen_user, gen_pass):
+                return render_template("setup.html", error="اطلاعات ورود اشتباه است",
+                                       success=False)
+            if len(new_user) < 2:
+                return render_template("setup.html",
+                                       error="یوزرنیم حداقل ۲ کاراکتر", success=False)
+            if len(new_pass) < 8:
+                return render_template("setup.html",
+                                       error="پسورد حداقل ۸ کاراکتر", success=False)
+
+            config.complete_setup(new_user, new_pass)
+            session["logged_in"] = True
+            session["user"] = new_user
+            return redirect(url_for("admin"))
+
+        return render_template("setup.html", error=None, success=False)
+
+    # ===== AUTH =====
+
+    @app.route("/admin/login", methods=["GET", "POST"])
+    def login():
+        config = cfg()
+        if config.data.get("is_first_run", False):
+            return redirect(url_for("setup"))
+
+        if request.method == "POST":
+            ip = client_ip()
+            if guard.is_limited(ip):
+                return render_template(
+                    "login.html",
+                    error="تلاش زیاد. ۵ دقیقه دیگر امتحان کنید."), 429
+            if config.login(request.form.get("username", ""),
+                            request.form.get("password", "")):
+                guard.reset(ip)
+                session["logged_in"] = True
+                session["user"] = config.data["username"]
+                return redirect(url_for("admin"))
+            guard.record(ip)
+            return render_template("login.html", error="نام کاربری یا پسورد اشتباه است")
+        return render_template("login.html", error=None)
+
+    @app.route("/logout")
+    def logout():
+        session.clear()
+        return redirect(url_for("index"))
+
+    # ===== ADMIN =====
+
+    @app.route("/admin")
+    def admin():
+        if not require_login():
+            return redirect(url_for("login"))
+        config = cfg()
+        sites = []
+        if config.output_dir.exists():
+            for f in sorted(config.output_dir.rglob("*.html")):
+                rel = f.relative_to(config.output_dir).as_posix()
+                sites.append({"name": f.stem, "file": rel, "size": f.stat().st_size})
+        return render_template("admin.html", sites=sites,
+                               config=config.public_data())
+
+    @app.route("/admin/chat")
+    def admin_chat():
+        if not require_login():
+            return redirect(url_for("login"))
+        return render_template("chat.html", config=cfg().public_data())
+
+    @app.route("/admin/settings")
+    def admin_settings():
+        if not require_login():
+            return redirect(url_for("login"))
+        return render_template("settings.html", config=cfg().public_data())
+
+    @app.route("/admin/settings/api")
+    def admin_api():
+        if not require_login():
+            return redirect(url_for("login"))
+        return render_template("api_settings.html", config=cfg().public_data())
+
+    # ===== API =====
+
+    @app.route("/api/chat", methods=["POST"])
+    def api_chat():
+        """
+        One conversation turn.
+
+        There is no API-key precheck here any more. The session asks for a key
+        only at the point it is about to spend one, so a greeting is answered
+        from the canned table on an install with nothing configured yet --
+        where the old precheck refused the greeting too.
+        """
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        if not chat_limiter.allow(client_ip()):
+            return jsonify({"error": "درخواستهای زیاد؛ کمی صبر کنید.",
+                            "status": "error"}), 429
+        payload = request.get_json(silent=True) or {}
+        msg = (payload.get("message") or "").strip()
+        if not msg:
+            return jsonify({"error": "پیام خالی است", "status": "error"}), 400
+        # Before this turn joins the transcript, close any gap left by a stage
+        # that finished unobserved -- otherwise the new message is recorded on
+        # top of the hole and the two end up in the wrong order for good.
+        _collect_finished()
+        try:
+            result = chat_session.Session(cfg()).handle(msg)
+        except Exception as e:
+            return jsonify({"response": f"❌ خطا: {e}", "error": str(e),
+                            "status": "error", "files": []}), 500
+        _remember("user", msg)
+        # A turn that started a job has not said anything yet -- its real reply
+        # arrives from the poll route, which records it there instead.
+        if not result.get("job"):
+            _remember("assistant", result.get("response", ""))
+        return jsonify(result)
+
+    @app.route("/api/build/<job_id>")
+    def api_build(job_id):
+        """
+        Progress for a running stage, and its reply once it finishes.
+
+        The work functions in `modules.session` return the same payload shape
+        `/api/chat` does, so a finished job needs no translation here: the page
+        runs the same rendering branch whichever route the reply came from.
+        """
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        job = jobs.registry.get(job_id)
+        if job is None:
+            # Restarted process, or a job old enough to have aged out of the
+            # registry. Either way there is nothing left to wait for, so the
+            # poll loop is told to stop rather than left spinning.
+            return jsonify({"status": "error", "job": job_id, "files": [],
+                            "response": "این کار دیگر در حال اجرا نیست.",
+                            "error": "unknown job"}), 404
+
+        snap = job.snapshot()
+        snap["log"] = snap["log"][-POLL_LOG_LINES:]
+        # "state" is the conversation's state everywhere the page reads it, so
+        # the job's own lifecycle travels under its own name instead of
+        # overwriting that in the merge below.
+        snap["job_state"] = snap.pop("state")
+        snap["job"] = snap.pop("id")
+        # ...and "state" is then filled with the conversation's, because the
+        # page draws the stage bar from it on every poll. Without this a poll
+        # carries no state at all: mid-build the steps already finished would
+        # read as not done, and a job that died without a result would take the
+        # whole bar down with it -- at the one moment it is worth looking at.
+        # A finished job's own result overrides this below; it settled the
+        # state itself and knows it before this read could see it.
+        snap["state"] = chat_session.Session(cfg()).state
+
+        if snap["job_state"] == jobs.RUNNING:
+            return jsonify({**snap, "status": "working", "files": [],
+                            "response": _progress(snap)})
+
+        if job.result:
+            # The result carries an empty "job" from the session's own reply
+            # builder, which would erase the id the page is polling with.
+            finished = {**snap, **job.result, "job": job.id}
+        else:
+            finished = {**snap, "status": "error", "files": [],
+                        "error": job.error,
+                        "response": f"❌ {job.error or 'the job produced no result'}"}
+        _remember_once(job.id, finished.get("response", ""))
+        return jsonify(finished)
+
+    @app.route("/api/fetch-models", methods=["POST"])
+    def api_fetch_models():
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        data = request.get_json(silent=True) or {}
+        api_url = data.get("api_url", "")
+        api_key = data.get("api_key", "")
+        if not api_url or not api_key:
+            return jsonify({"error": "URL و Key الزامی است", "models": []})
+        try:
+            r = requests.get(api_url.rstrip("/") + "/models",
+                             headers={"Authorization": f"Bearer {api_key}"},
+                             timeout=15)
+            if r.status_code == 200:
+                models = [m.get("id", "") for m in r.json().get("data", [])
+                          if m.get("id")]
+                return jsonify({"models": sorted(models)})
+            return jsonify({"error": f"HTTP {r.status_code}", "models": []})
+        except Exception as e:
+            return jsonify({"error": str(e), "models": []})
+
+    @app.route("/api/test-model", methods=["POST"])
+    def api_test_model():
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        config = cfg()
+        data = request.get_json(silent=True) or {}
+        api_url = data.get("api_url") or config.data["api"]["url"]
+        api_key = data.get("api_key") or config.data["api"]["key"]
+        model = data.get("model") or config.data["api"]["model"]
+        if not api_url or not api_key:
+            return jsonify({"ok": False, "error": "URL و Key الزامی است"})
+        url = api_url.rstrip("/")
+        if not url.endswith("/chat/completions"):
+            url += "/chat/completions"
+        try:
+            r = requests.post(
+                url,
+                headers={"Authorization": f"Bearer {api_key}",
+                         "Content-Type": "application/json"},
+                json={"model": model,
+                      "messages": [{"role": "user", "content": "say ok"}],
+                      "max_tokens": 10},
+                timeout=20)
+            if r.status_code != 200:
+                return jsonify({"ok": False, "error": f"HTTP {r.status_code}"})
+            choices = r.json().get("choices", [])
+            content = "ok"
+            if choices:
+                content = choices[0].get("message", {}).get("content") or "ok"
+            return jsonify({"ok": True, "response": content[:50], "model": model})
+        except Exception as e:
+            return jsonify({"ok": False, "error": str(e)})
+
+    @app.route("/api/save-password", methods=["POST"])
+    def api_save_password():
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        config = cfg()
+        data = request.get_json(silent=True) or {}
+        if not config.verify_password(data.get("old_password", "")):
+            return jsonify({"error": "پسورد فعلی اشتباه است"})
+        new_pass = data.get("new_password", "")
+        if len(new_pass) < 8:
+            return jsonify({"error": "پسورد حداقل ۸ کاراکتر"})
+        config.set_password(new_pass)
+        return jsonify({"ok": True})
+
+    @app.route("/api/save-username", methods=["POST"])
+    def api_save_username():
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        config = cfg()
+        data = request.get_json(silent=True) or {}
+        if not config.verify_password(data.get("password", "")):
+            return jsonify({"error": "پسورد اشتباه است"})
+        new_user = data.get("new_username", "").strip()
+        if len(new_user) < 2:
+            return jsonify({"error": "یوزرنیم حداقل ۲ کاراکتر"})
+        config.data["username"] = new_user
+        config.save()
+        session["user"] = new_user
+        return jsonify({"ok": True})
+
+    @app.route("/api/save-api", methods=["POST"])
+    def api_save_api():
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        config = cfg()
+        data = request.get_json(silent=True) or {}
+        if data.get("api_url"):
+            config.data["api"]["url"] = data["api_url"]
+        if data.get("api_key"):
+            config.data["api"]["key"] = data["api_key"]
+        if data.get("api_model"):
+            config.data["api"]["model"] = data["api_model"]
+        config.save()
+        return jsonify({"ok": True})
+
+    @app.route("/api/add-model", methods=["POST"])
+    def api_add_model():
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        data = request.get_json(silent=True) or {}
+        name, url, key = data.get("name"), data.get("url"), data.get("key")
+        if not name or not url or not key:
+            return jsonify({"error": "نام، URL و Key الزامی است"})
+        cfg().add_model(name, url, key)
+        return jsonify({"ok": True})
+
+    @app.route("/api/remove-model", methods=["POST"])
+    def api_remove_model():
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        data = request.get_json(silent=True) or {}
+        try:
+            index = int(data.get("index", -1))
+        except (TypeError, ValueError):
+            # A non-numeric index is a broken client, not a server fault.
+            return jsonify({"error": "ایندکس نامعتبر است"})
+        cfg().remove_model(index)
+        return jsonify({"ok": True})
+
+    @app.route("/api/chat-history")
+    def api_chat_history():
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        # Sweep up any reply that finished while nobody was polling, before the
+        # history is read -- this route is the first thing a reopened page asks
+        # for, which makes it the place where a stage that finished behind the
+        # user's back becomes a line they can actually see.
+        _collect_finished()
+        # The stage indicator is drawn from `state`, so it has to be part of
+        # the first thing the page asks for. Without it a reload shows an empty
+        # bar until the next message, which reads as "the build was lost" on
+        # exactly the stage that takes fifteen minutes.
+        running = jobs.registry.active()
+        sess = chat_session.Session(cfg())
+        return jsonify({
+            "history": Memory().get_history(limit=50),
+            "state": sess.state,
+            "job": running.id if running is not None else "",
+            "resume_hint": sess.resume_hint(),
+        })
+
+    @app.route("/api/save-depth", methods=["POST"])
+    def api_save_depth():
+        """Choose how much work the next build does: "standard" (full site)
+        or "quick" (backend-only API, ready in minutes)."""
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        config = cfg()
+        data = request.get_json(silent=True) or {}
+        depth = str(data.get("depth") or "")
+        if depth not in ("standard", "quick"):
+            return jsonify({"error": "عمق ساخت نامعتبر است"})
+        config.data["build_depth"] = depth
+        config.save()
+        return jsonify({"ok": True})
+
+    @app.route("/api/stats")
+    def api_stats():
+        """Live counters from the AI client: how many calls this process spent."""
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        from ..engine import lib
+        return jsonify(lib.stats_snapshot())
+
+    @app.route("/api/models-list")
+    def api_models_list():
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        models = cfg().data.get("models", [])
+        safe_models = [
+            {k: v for k, v in m.items() if k != "key"}
+            for m in models
+        ]
+        return jsonify({"models": safe_models})
+
+    # ===== USER =====
+
+    @app.route("/user")
+    def user_page():
+        config = cfg()
+        sites = []
+        if config.output_dir.exists():
+            sites = [{"name": f.stem,
+                      "file": f.relative_to(config.output_dir).as_posix()}
+                     for f in sorted(config.output_dir.rglob("*.html"))]
+        return render_template("index.html", sites=sites)
+
+    # ===== STATIC FILES (LAST - catch-all) =====
+
+    @app.route("/<path:filename>")
+    def serve_file(filename):
+        path = _safe_output_path(cfg().output_dir, filename)
+        if path is None:
+            return "Not found", 404
+        return _serve(path)
+
+    return app

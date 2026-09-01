@@ -1,0 +1,1161 @@
+"""
+Lazarus Engine - proposal generation core.
+
+The original pipeline answered questions in chunks of five, each chunk seeing
+nothing but the raw user sentence. Nothing tied the chunks together, so the
+finished proposal contradicted itself (it promised a payment gateway while
+declaring e-commerce out of scope, named three incompatible tech stacks, and
+mixed two human languages inside one document).
+
+This module fixes that with a different shape:
+
+    Stage 1  BRIEF     one call turns the user's words into a small set of
+                       binding decisions (type, scope, stack, language...).
+    Stage 2  FILL      every section is answered against that same brief, so
+                       sections cannot drift apart. Sections run in parallel.
+    Stage 3  GATE      local, deterministic checks - no API, no cost:
+                       placeholders, hedging, indecision, wrong language,
+                       and scope claims that contradict the brief.
+    Stage 4  AUDIT     two layers. A deterministic local cross-check that
+                       always runs, plus a narrow model pass over the
+                       decision-bearing answers. Fails CLOSED: if the model
+                       pass cannot be parsed the status is "partial", never
+                       silently upgraded to "all good".
+    Stage 5  REPAIR    only the flagged answers are regenerated, with the
+                       specific reason attached. Repeats until clean.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from . import paths
+from .lib import AIError, ask_json
+
+PROPOSAL_PATH = paths.artifact("proposal.json")
+BLANK_PATH = paths.template("proposal_blank.json")
+# An artifact, not a template: it is written, so it belongs in the workspace.
+MARKDOWN_PATH = paths.artifact("proposal.md")
+
+MAX_WORKERS = int(os.environ.get("LAZARUS_WORKERS", "6"))
+MAX_REPAIR_ROUNDS = int(os.environ.get("LAZARUS_REPAIR_ROUNDS", "2"))
+
+# How many steps `build_proposal` announces, for a caller driving a progress
+# bar. The pipeline says "[1/5]" through "[5/5]"; the repair round reuses step
+# 5 however many times it runs, so the bar never exceeds its own total.
+STAGE_COUNT = 5
+MIN_ANSWER_CHARS = 60
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Storage
+# ══════════════════════════════════════════════════════════════════════
+
+
+def _atomic_write(path: str, text: str) -> None:
+    """
+    Write via a temp file + os.replace so an interrupt can never leave a
+    half-written JSON file behind. The original truncated the real file first.
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    handle, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def blank_proposal() -> dict:
+    with open(BLANK_PATH, "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def load_proposal(path: str = PROPOSAL_PATH) -> dict:
+    """Load, and fall back to the blank template if missing or corrupt."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return blank_proposal()
+
+    if not isinstance(data, dict) or "project_proposal" not in data:
+        return blank_proposal()
+
+    # Upgrade schema v1 files (no ids, no issues) in place.
+    template = blank_proposal()
+    for section, items in template["project_proposal"].items():
+        current = data["project_proposal"].get(section, [])
+        by_question = {i.get("question"): i for i in current if isinstance(i, dict)}
+        by_id = {i.get("id"): i for i in current if isinstance(i, dict) and i.get("id")}
+        for item in items:
+            source = by_id.get(item["id"]) or by_question.get(item["question"]) or {}
+            item["answer"] = source.get("answer")
+            item["sufficient"] = source.get("sufficient")
+            item["consistent"] = source.get("consistent")
+            item["issues"] = source.get("issues") or []
+        data["project_proposal"][section] = items
+
+    for key in ("detected_language", "user_description", "project_brief", "audit"):
+        data.setdefault(key, None)
+    for key in ("confirmed", "user_confirmed"):
+        data.setdefault(key, False)
+    data["schema_version"] = 2
+    return data
+
+
+def markdown_path_for(path: str) -> str:
+    """
+    Where the human-readable copy of a proposal goes: beside the JSON.
+
+    It used to go to one fixed path inside the package, which had three
+    problems at once -- every project overwrote the same file, a pip installed
+    package has a read-only `site-packages` so the write failed (silently,
+    since the caller swallows `OSError`), and `paths.py` exists precisely to
+    keep written artifacts out of the package. Deriving it from the JSON path
+    fixes all three: each project's proposal.md lands in that project's
+    workspace, next to the proposal.json it describes.
+    """
+    root, _ = os.path.splitext(path)
+    return root + ".md"
+
+
+def save_proposal(data: dict, path: str = PROPOSAL_PATH, markdown: bool = True) -> None:
+    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False))
+    if markdown:
+        try:
+            render_markdown(data, markdown_path_for(path))
+        except OSError:
+            pass
+
+
+def reset_proposal(path: str = PROPOSAL_PATH) -> dict:
+    """Reset from the blank template rather than nulling fields by hand."""
+    data = blank_proposal()
+    save_proposal(data, path)
+    return data
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Helpers
+# ══════════════════════════════════════════════════════════════════════
+
+
+def iter_items(data: dict):
+    for section, items in data["project_proposal"].items():
+        for item in items:
+            yield section, item
+
+
+def item_by_id(data: dict, item_id: str):
+    for _, item in iter_items(data):
+        if item.get("id") == item_id:
+            return item
+    return None
+
+
+def count_questions(data: dict) -> int:
+    return sum(len(v) for v in data["project_proposal"].values())
+
+
+def count_unanswered(data: dict) -> int:
+    return sum(
+        1 for _, item in iter_items(data) if not str(item.get("answer") or "").strip()
+    )
+
+
+_ARABIC_TO_PERSIAN = {
+    "\u064a": "\u06cc",  # Arabic yeh  -> Farsi yeh
+    "\u0643": "\u06a9",  # Arabic kaf  -> Keheh
+    "\u0629": "\u0647",  # teh marbuta -> heh
+}
+_ARABIC_INDIC = {chr(0x0660 + n): chr(0x06F0 + n) for n in range(10)}
+
+
+def normalize_text(text: str) -> str:
+    """Tidy model output: unify Persian letterforms, collapse stray whitespace."""
+    if not text:
+        return ""
+    text = unicodedata.normalize("NFC", text)
+    for src, dst in {**_ARABIC_TO_PERSIAN, **_ARABIC_INDIC}.items():
+        text = text.replace(src, dst)
+    text = text.replace("\u200f", "").replace("\u200e", "")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def _script_ratio(text: str) -> float:
+    """Share of alphabetic characters that are Arabic-script (0.0 - 1.0)."""
+    arabic = sum(1 for c in text if "\u0600" <= c <= "\u06ff")
+    latin = sum(1 for c in text if c.isascii() and c.isalpha())
+    total = arabic + latin
+    return arabic / total if total else 0.0
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Stage 3 - local quality gates (deterministic, no API cost)
+# ══════════════════════════════════════════════════════════════════════
+
+# Phrases that mean "I did not actually answer".
+_PLACEHOLDERS = [
+    "not mentioned", "not specified", "no specific", "not provided",
+    "none provided", "unknown", "n/a", "tbd", "to be determined",
+    "to be decided", "not answered", "we need to understand",
+    "please provide", "please share", "please specify", "let me know",
+    "could you specify", "if you tell me", "depends on your",
+    "you should decide", "not applicable",
+    "مشخص نشده", "ذکر نشده", "نامشخص", "تعیین نشده", "اشاره نشده",
+    "لطفا مشخص کنید", "لطفاً مشخص کنید", "بستگی دارد به", "اطلاعات کافی",
+    "ارائه نشده", "بگویید تا",
+]
+
+# Questions where the proposal must commit to one option, not list several.
+_DECISION_REQUIRED = {"ts1", "ts2", "ts3", "ts4", "ts6", "ui2", "ui4", "dm1"}
+
+# Latin-heavy answers are legitimate where the content is identifiers.
+_LANG_THRESHOLD = {"data_model": 0.10, "technology_stack": 0.18}
+_LANG_DEFAULT = 0.30
+
+_PAYMENT_WORDS = [
+    "payment gateway", "stripe", "paypal", "zarinpal", "checkout",
+    "shopping cart", "credit card", "درگاه پرداخت", "زرین‌پال", "زرین پال",
+    "سبد خرید", "پرداخت آنلاین", "تسویه حساب",
+]
+_ECOMMERCE_OUT = [
+    "e-commerce functionality", "ecommerce functionality",
+    "no e-commerce", "not e-commerce", "e-commerce is out of scope",
+    "ecommerce is out of scope", "بدون فروشگاه", "فروشگاه اینترنتی خارج از",
+    "تجارت الکترونیک خارج از",
+]
+_AUTH_WORDS = [
+    "login", "sign in", "sign-in", "authentication", "user account",
+    "register", "ورود کاربر", "احراز هویت", "ثبت نام", "ثبت‌نام", "حساب کاربری",
+]
+
+
+def _contains(text: str, needles: list[str]) -> str | None:
+    low = text.lower()
+    for needle in needles:
+        if needle.lower() in low:
+            return needle
+    return None
+
+
+def gate_answer(section: str, item: dict, brief: dict) -> list[str]:
+    """Return a list of concrete problems with one answer. Empty means clean."""
+    answer = str(item.get("answer") or "").strip()
+    qid = item.get("id", "")
+    issues: list[str] = []
+
+    if not answer:
+        return ["empty answer"]
+
+    if len(answer) < MIN_ANSWER_CHARS:
+        issues.append(f"too short ({len(answer)} chars, need {MIN_ANSWER_CHARS}+)")
+
+    hit = _contains(answer, _PLACEHOLDERS)
+    if hit:
+        issues.append(f"placeholder/non-answer phrase: '{hit}'")
+
+    if answer.rstrip().endswith("?"):
+        issues.append("answer asks the user a question instead of deciding")
+
+    # Indecision: "X or Y or Z" where a single choice is required.
+    if qid in _DECISION_REQUIRED:
+        alternatives = len(re.findall(r"\bor\b", answer, re.I)) + answer.count(" یا ")
+        if alternatives >= 2:
+            issues.append("offers multiple options instead of committing to one")
+
+    # Human-language consistency.
+    language = (brief.get("content_language") or "").lower()
+    if "persia" in language or "farsi" in language or "arab" in language:
+        threshold = _LANG_THRESHOLD.get(section, _LANG_DEFAULT)
+        if _script_ratio(answer) < threshold:
+            issues.append(
+                f"written in the wrong language (expected {brief.get('content_language')})"
+            )
+
+    # Scope contradictions against the binding brief.
+    if brief.get("has_payments") is False:
+        hit = _contains(answer, _PAYMENT_WORDS)
+        if hit:
+            issues.append(
+                f"mentions payments ('{hit}') but the brief says this project has none"
+            )
+    if brief.get("has_payments") is True and qid == "con4":
+        hit = _contains(answer, _ECOMMERCE_OUT)
+        if hit:
+            issues.append(
+                f"declares e-commerce out of scope ('{hit}') but the brief includes payments"
+            )
+    if brief.get("has_user_accounts") is False and qid in ("sec1", "sec2"):
+        hit = _contains(answer, _AUTH_WORDS)
+        if hit and "admin" not in answer.lower() and "مدیر" not in answer:
+            issues.append(
+                f"describes end-user accounts ('{hit}') but the brief has none"
+            )
+
+    # Tech stack must echo the decisions already locked in the brief.
+    stack = brief.get("stack") or {}
+    expected = {
+        "ts2": stack.get("frontend"),
+        "ts3": stack.get("database"),
+        "ts4": stack.get("hosting"),
+    }.get(qid)
+    if expected:
+        token = re.split(r"[\s/,(]", str(expected).strip())[0]
+        if len(token) > 2 and token.lower() not in answer.lower():
+            issues.append(f"contradicts the brief's stack decision ('{expected}')")
+
+    return issues
+
+
+def run_gates(data: dict) -> dict:
+    """Apply local gates to every answer. Returns {item_id: [issues]}."""
+    brief = data.get("project_brief") or {}
+    failures: dict[str, list[str]] = {}
+    for section, item in iter_items(data):
+        issues = gate_answer(section, item, brief)
+        item["issues"] = issues
+        item["sufficient"] = not issues
+        if issues:
+            failures[item["id"]] = issues
+    return failures
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Stage 1 - the binding brief
+# ══════════════════════════════════════════════════════════════════════
+
+_BRIEF_KEYS = {
+    "project_name": "Untitled Project",
+    "project_type": "website",
+    "one_liner": "",
+    "target_audience": "",
+    "content_language": "English",
+    "ui_language": "English",
+    "ui_direction": "ltr",
+    "core_features": [],
+    "explicitly_out_of_scope": [],
+    "has_payments": False,
+    "has_user_accounts": False,
+    "has_admin_panel": True,
+    "is_multilingual": False,
+    "stack": {},
+    "scale": {},
+    "budget_band": "",
+    "timeline": "",
+    "assumptions": [],
+}
+
+
+def build_brief(description: str, language: str = "") -> dict:
+    """
+    Turn the user's free text into binding decisions. Everything downstream
+    reads this, which is what keeps 58 answers telling the same story.
+
+    `language` is the script-level detection intake already performed. It wins
+    over the model's own guess: a short Persian brief ("یه وب لاگ شخصی میخوام")
+    was being labelled English by the model, and because every later section is
+    written in `content_language`, one wrong field turned the entire proposal --
+    and the site's UI copy -- into the wrong language.
+    """
+    prompt = f"""You are a senior software consultant starting a project.
+
+The client said, verbatim:
+\"\"\"{description}\"\"\"
+
+Turn this into a decisive project brief. Where the client was silent, make the
+most sensible professional choice and commit to it -- never leave a field vague,
+never write "unknown" or "depends".
+
+Rules:
+- "content_language" is the HUMAN language the client wrote in (e.g. "Persian",
+  "English", "Arabic"). The whole proposal will be written in that language.
+- "stack" must name ONE concrete technology per slot, not a list of options.
+- "has_payments" is true only if money genuinely changes hands in this product.
+- "core_features" and "explicitly_out_of_scope" must never overlap.
+- If the request is vague, pick a coherent, conventional interpretation and
+  record what you assumed in "assumptions".
+
+Return ONLY this JSON object:
+{{
+  "project_name": "concrete product name",
+  "project_type": "blog | corporate site | e-commerce | saas | portfolio | marketplace | booking | education | other",
+  "one_liner": "one sentence describing the product",
+  "target_audience": "who uses it",
+  "content_language": "the client's language",
+  "ui_language": "language of the interface",
+  "ui_direction": "rtl or ltr",
+  "core_features": ["5-9 concrete features"],
+  "explicitly_out_of_scope": ["3-6 things deliberately excluded"],
+  "has_payments": true or false,
+  "has_user_accounts": true or false,
+  "has_admin_panel": true or false,
+  "is_multilingual": true or false,
+  "stack": {{"frontend": "one choice", "backend": "one choice", "database": "one choice", "hosting": "one choice"}},
+  "scale": {{"concurrent_users": "a number", "uptime": "a percentage"}},
+  "budget_band": "a concrete range",
+  "timeline": "a concrete duration",
+  "assumptions": ["what you assumed because the client did not say"]
+}}"""
+
+    raw = ask_json(
+        prompt,
+        "You are a decisive technical consultant. Reply with one JSON object only.",
+        want="object",
+        temperature=0.35,
+    )
+    if not isinstance(raw, dict):
+        raise AIError("brief was not a JSON object")
+
+    brief = {}
+    for key, default in _BRIEF_KEYS.items():
+        value = raw.get(key, default)
+        if isinstance(default, list) and not isinstance(value, list):
+            value = [str(value)] if value else []
+        elif isinstance(default, dict) and not isinstance(value, dict):
+            value = {}
+        elif isinstance(default, bool) and not isinstance(value, bool):
+            value = str(value).strip().lower() in ("true", "yes", "1")
+        brief[key] = value
+
+    brief["project_name"] = normalize_text(str(brief["project_name"]))[:120] or "Untitled Project"
+    brief["content_language"] = str(brief["content_language"]).strip() or "English"
+    if language:
+        # Script detection beats the model's self-report. `detect_language`
+        # counts Arabic-script vs Latin characters, which cannot be talked out
+        # of the answer the way a short prompt can.
+        brief["content_language"] = language
+        if not str(brief.get("ui_language") or "").strip():
+            brief["ui_language"] = language
+        if language in ("Persian", "Arabic"):
+            brief["ui_direction"] = "rtl"
+    _bind_stack_to_profile(brief)
+
+    # Guarantee the invariant the gates rely on.
+    out = {str(x).lower() for x in brief["explicitly_out_of_scope"]}
+    brief["core_features"] = [f for f in brief["core_features"] if str(f).lower() not in out]
+    if brief["has_payments"]:
+        brief["explicitly_out_of_scope"] = [
+            x for x in brief["explicitly_out_of_scope"]
+            if not _contains(str(x), _ECOMMERCE_OUT + ["e-commerce", "ecommerce", "payment"])
+        ]
+    return brief
+
+
+def _brief_block(brief: dict) -> str:
+    return json.dumps(brief, ensure_ascii=False, indent=2)
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Stage 2 - fill sections against the brief
+# ══════════════════════════════════════════════════════════════════════
+
+_SECTION_GUIDANCE = {
+    "technology_stack": "Use exactly the technologies named in brief.stack. Justify each in one clause. Never offer alternatives.",
+    "data_model": "Give real table and column names in English. Prose around them stays in the content language.",
+    "timeline_and_budget": "Commit to concrete numbers, dates and currency amounts drawn from the brief.",
+    "constraints": "'Out of scope' must repeat brief.explicitly_out_of_scope and must never contradict core_features.",
+    "references": "Name real, existing products or design systems. Never say 'none provided'.",
+    "security": "Match the auth model to brief.has_user_accounts and brief.has_admin_panel.",
+}
+
+
+def _fill_section(section: str, items: list[dict], brief: dict, description: str) -> dict:
+    questions = "\n".join(f'- id "{i["id"]}": {i["question"]}' for i in items)
+    guidance = _SECTION_GUIDANCE.get(section, "")
+    language = brief.get("content_language", "English")
+
+    prompt = f"""You are writing the "{section.replace('_', ' ')}" section of a
+software project proposal.
+
+BINDING PROJECT BRIEF -- every answer must agree with it. Never contradict it:
+{_brief_block(brief)}
+
+The client's original words: \"\"\"{description}\"\"\"
+
+Answer each question:
+{questions}
+
+{guidance}
+
+Hard rules:
+1. Every answer is a DECISION already made. Never present options, never write
+   "or", "maybe", "it depends", "we could".
+2. Never write "not mentioned", "unknown", "TBD", "please provide",
+   "we need to understand", or any variation. The client will never be asked
+   again -- decide on their behalf and state it plainly.
+3. Never end an answer with a question.
+4. Write the prose in {language}. Technical identifiers (table names, column
+   names, product names such as PostgreSQL or Next.js) stay in English.
+5. Two to five sentences per answer. Concrete and specific: real numbers, real
+   names, real technologies. No filler.
+6. Answers must be consistent with each other and with the brief's scope,
+   stack and payment decisions.
+
+Return ONLY this JSON:
+{{"answers": [{{"id": "...", "answer": "..."}}]}}"""
+
+    payload = ask_json(
+        prompt,
+        f"You are a decisive senior consultant writing in {language}. JSON only.",
+        want="object",
+        temperature=0.35,
+        max_tokens=6000,
+    )
+
+    answers = payload.get("answers") if isinstance(payload, dict) else payload
+    result: dict[str, str] = {}
+    if isinstance(answers, list):
+        for entry in answers:
+            if isinstance(entry, dict) and entry.get("id"):
+                text = normalize_text(str(entry.get("answer") or ""))
+                if text:
+                    result[str(entry["id"])] = text
+    return result
+
+
+def fill_all(data: dict, description: str, progress=None) -> int:
+    """Fill every section in parallel, all conditioned on the same brief."""
+    brief = data["project_brief"]
+    sections = list(data["project_proposal"].items())
+    filled = 0
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        futures = {
+            pool.submit(_fill_section, name, items, brief, description): name
+            for name, items in sections
+        }
+        for future in as_completed(futures):
+            name = futures[future]
+            try:
+                answers = future.result()
+            except AIError as exc:
+                if progress:
+                    progress(f"    section '{name}' failed: {exc}")
+                continue
+            for item in data["project_proposal"][name]:
+                text = answers.get(item["id"])
+                if text:
+                    item["answer"] = text
+                    item["sufficient"] = None
+                    item["consistent"] = None
+                    filled += 1
+            if progress:
+                progress(f"    {name}: {len(answers)}/{len(data['project_proposal'][name])}")
+
+    return filled
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Stage 4 - cross-section audit (fails closed)
+# ══════════════════════════════════════════════════════════════════════
+
+
+# Primary datastores. Two different ones named across a single proposal means
+# the document disagrees with itself. Caches and search indexes are excluded
+# because they legitimately sit alongside a primary database.
+_PRIMARY_DATABASES = [
+    "PostgreSQL", "Postgres", "MySQL", "MariaDB", "MongoDB", "SQLite",
+    "DynamoDB", "Firestore", "Supabase", "CockroachDB", "SQL Server", "Oracle",
+]
+_DB_ALIASES = {"postgres": "postgresql"}
+
+# Only these answers actually decide anything a contradiction could hinge on.
+# Auditing 14 short lines instead of 58 long ones keeps the model's reply small
+# enough to come back as parseable JSON.
+_AUDIT_IDS = [
+    "ov4", "fr1", "fr3", "nfr3", "ts1", "ts2", "ts3", "ts4", "ts6",
+    "dm1", "sec1", "sec2", "tb2", "con4",
+]
+
+
+def _canonical_db(name: str) -> str:
+    low = name.strip().lower()
+    return _DB_ALIASES.get(low, low)
+
+
+def cross_check(data: dict) -> list[dict]:
+    """
+    Deterministic whole-document consistency check. Runs locally, always
+    succeeds, and costs nothing - so the proposal is never left unaudited just
+    because a model reply was unusable.
+    """
+    brief = data.get("project_brief") or {}
+    contradictions: list[dict] = []
+
+    declared = _canonical_db(str((brief.get("stack") or {}).get("database") or ""))
+    if declared:
+        for _, item in iter_items(data):
+            answer = str(item.get("answer") or "")
+            if not answer:
+                continue
+            for candidate in _PRIMARY_DATABASES:
+                canonical = _canonical_db(candidate)
+                if canonical == declared:
+                    continue
+                if re.search(rf"\b{re.escape(candidate)}\b", answer, re.I):
+                    contradictions.append(
+                        {
+                            "ids": [item["id"], "ts3"],
+                            "fix_id": item["id"],
+                            "issue": (
+                                f"names {candidate} as the datastore while the rest of the "
+                                f"proposal uses {(brief.get('stack') or {}).get('database')}"
+                            ),
+                        }
+                    )
+                    break
+    return contradictions
+
+
+def audit(data: dict, progress=None) -> dict:
+    """
+    Check the proposal for internal contradictions.
+
+    Two layers, because relying on the model alone proved unreliable: a verbose
+    model can spend its entire token budget reasoning and never emit JSON,
+    which previously left proposals silently unaudited.
+
+      1. cross_check  - deterministic, local, always runs.
+      2. model pass   - narrowed to the ~14 decision-bearing answers so the
+                        reply stays small enough to parse. Optional: if it
+                        fails the status is "partial", never a false "all good".
+    """
+    brief = data.get("project_brief") or {}
+
+    answered = [i for _, i in iter_items(data) if str(i.get("answer") or "").strip()]
+    if not answered:
+        return {"status": "empty", "ai": "skipped", "contradictions": []}
+
+    contradictions = cross_check(data)
+
+    digest = []
+    for item_id in _AUDIT_IDS:
+        item = item_by_id(data, item_id)
+        if item and str(item.get("answer") or "").strip():
+            digest.append(f'{item_id}: {str(item["answer"])[:160]}')
+
+    ai_status = "skipped"
+    if digest:
+        facts = {
+            "database": (brief.get("stack") or {}).get("database"),
+            "frontend": (brief.get("stack") or {}).get("frontend"),
+            "has_payments": brief.get("has_payments"),
+            "has_user_accounts": brief.get("has_user_accounts"),
+            "language": brief.get("content_language"),
+        }
+        prompt = f"""These decisions were agreed for a software project:
+{json.dumps(facts, ensure_ascii=False)}
+
+These proposal answers must all agree with those decisions and with each other:
+{chr(10).join(digest)}
+
+List only answers that clearly contradict the agreed decisions or another
+answer. If they all agree, return an empty list.
+
+Reply with this JSON and nothing else:
+{{"contradictions":[{{"fix_id":"id","issue":"short reason"}}]}}"""
+
+        try:
+            payload = ask_json(
+                prompt,
+                "You check consistency. Reply with compact JSON only.",
+                want="object",
+                temperature=0.0,
+                # A reasoning model thinks in plain text before it answers, out
+                # of this same budget. 2000 tokens fits the answer but not the
+                # thinking, so the reply came back truncated-empty and the audit
+                # failed on a model that was working correctly. blueprint_engine
+                # and intake learned this already; the audit had been left
+                # behind. ask_ai will still grow the budget if this proves tight.
+                max_tokens=5000,
+            )
+            ai_status = "ok"
+            raw = payload.get("contradictions") if isinstance(payload, dict) else payload
+            seen = {c["fix_id"] for c in contradictions}
+            if isinstance(raw, list):
+                for entry in raw:
+                    if not isinstance(entry, dict):
+                        continue
+                    fix_id = str(entry.get("fix_id") or "")
+                    if fix_id and fix_id not in seen and item_by_id(data, fix_id):
+                        contradictions.append(
+                            {
+                                "ids": [fix_id],
+                                "fix_id": fix_id,
+                                "issue": str(entry.get("issue") or "contradiction"),
+                            }
+                        )
+                        seen.add(fix_id)
+        except AIError as exc:
+            ai_status = f"unavailable: {exc}"[:120]
+            if progress:
+                progress("    model consistency pass unavailable, "
+                         "deterministic cross-check still applied")
+
+    flagged = {c["fix_id"] for c in contradictions}
+    for item in answered:
+        item["consistent"] = item["id"] not in flagged
+
+    return {
+        "status": "ok" if ai_status == "ok" else "partial",
+        "ai": ai_status,
+        "contradictions": contradictions,
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Stage 5 - targeted repair
+# ══════════════════════════════════════════════════════════════════════
+
+
+def _repair_one(item: dict, section: str, reasons: list[str], brief: dict,
+                description: str, context: str) -> str | None:
+    language = brief.get("content_language", "English")
+    prompt = f"""One answer in a project proposal is defective. Rewrite it.
+
+BINDING BRIEF:
+{_brief_block(brief)}
+
+The client's original words: \"\"\"{description}\"\"\"
+
+Section: {section}
+Question: {item["question"]}
+Current answer: {item.get("answer") or "(empty)"}
+
+Problems that must be fixed:
+{chr(10).join('- ' + r for r in reasons)}
+
+Related answers you must stay consistent with:
+{context or "(none)"}
+
+Write a replacement that fixes every problem listed. It must be a firm
+decision, two to five sentences, concrete, in {language}, never offering
+options, never asking the client anything, never using placeholder wording.
+
+Return ONLY: {{"answer": "..."}}"""
+
+    try:
+        payload = ask_json(
+            prompt,
+            f"You rewrite proposal answers decisively in {language}. JSON only.",
+            want="object",
+            temperature=0.3,
+            max_tokens=1500,
+        )
+    except AIError:
+        return None
+
+    if isinstance(payload, dict):
+        text = normalize_text(str(payload.get("answer") or ""))
+        return text or None
+    return None
+
+
+def _context_for(data: dict, ids: list[str], skip: str) -> str:
+    parts = []
+    for target in ids:
+        if target == skip:
+            continue
+        other = item_by_id(data, target)
+        if other and other.get("answer"):
+            parts.append(f'{other["id"]}: {str(other["answer"])[:220]}')
+    return "\n".join(parts)
+
+
+def repair(data: dict, description: str, gate_failures: dict,
+           audit_result: dict, progress=None) -> int:
+    """Rewrite only the answers that failed a gate or the audit."""
+    brief = data.get("project_brief") or {}
+    todo: dict[str, list[str]] = {k: list(v) for k, v in gate_failures.items()}
+
+    for contradiction in audit_result.get("contradictions", []):
+        todo.setdefault(contradiction["fix_id"], []).append(contradiction["issue"])
+
+    if not todo:
+        return 0
+
+    sections = {item["id"]: section for section, item in iter_items(data)}
+    contexts = {
+        c["fix_id"]: _context_for(data, c["ids"], c["fix_id"])
+        for c in audit_result.get("contradictions", [])
+    }
+
+    repaired = 0
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        futures = {}
+        for item_id, reasons in todo.items():
+            item = item_by_id(data, item_id)
+            if not item:
+                continue
+            futures[
+                pool.submit(
+                    _repair_one, item, sections[item_id], reasons, brief,
+                    description, contexts.get(item_id, ""),
+                )
+            ] = item_id
+
+        for future in as_completed(futures):
+            item_id = futures[future]
+            new_answer = future.result()
+            target = item_by_id(data, item_id)
+            if new_answer and target is not None:
+                target["answer"] = new_answer
+                target["issues"] = []
+                repaired += 1
+
+    if progress:
+        progress(f"    rewrote {repaired}/{len(todo)} answers")
+    return repaired
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Orchestration
+# ══════════════════════════════════════════════════════════════════════
+
+
+def quality_report(data: dict) -> dict:
+    total = count_questions(data)
+    answered = total - count_unanswered(data)
+    gate_ok = sum(1 for _, i in iter_items(data) if i.get("sufficient"))
+    # Only an answer that was actually checked and cleared counts as
+    # consistent. An unchecked answer (None) must never score as if it passed.
+    consistent = sum(
+        1
+        for _, i in iter_items(data)
+        if str(i.get("answer") or "").strip() and i.get("consistent") is True
+    )
+    audit_result = data.get("audit") or {}
+    contradictions = len(audit_result.get("contradictions", []))
+
+    answers = [str(i.get("answer") or "") for _, i in iter_items(data)]
+    avg_len = sum(len(a) for a in answers) / max(len(answers), 1)
+
+    score = 0.0
+    if total:
+        score = (
+            0.40 * (answered / total)
+            + 0.35 * (gate_ok / total)
+            + 0.25 * (consistent / total)
+        ) * 100
+
+    return {
+        "total": total,
+        "answered": answered,
+        "gate_passed": gate_ok,
+        "contradictions": contradictions,
+        "audit_status": audit_result.get("status", "not run"),
+        "avg_answer_chars": round(avg_len),
+        "score": round(score, 1),
+    }
+
+
+def _bind_stack_to_profile(brief: dict) -> None:
+    """
+    Make the brief's stack the stack that will actually be built.
+
+    The model is free to answer "PostgreSQL on Render" and it is not wrong to;
+    it is just not what happens. There is one build profile, it emits
+    SQLAlchemy over SQLite behind Flask with a Vite/React frontend, and every
+    one of the fifty-eight downstream answers is written against the profile,
+    not against this field.
+
+    Left alone, the difference is not cosmetic. The proposal a client reads
+    promises Postgres, the hosting section plans for a managed database, the
+    data model discusses migrations that will never run -- and the delivered
+    project has a `.sqlite` file in it. Correcting the field here means the
+    document and the artifact tell the same story, and the assumption is
+    recorded rather than quietly swapped.
+    """
+    profile_stack = {
+        "backend": "Flask",
+        "frontend": "React (Vite)",
+        "database": "SQLite",
+        "hosting": "self-hosted (single process)",
+    }
+    stack = brief.get("stack")
+    if not isinstance(stack, dict):
+        stack = {}
+
+    changed: list[str] = []
+    for slot, real in profile_stack.items():
+        declared = str(stack.get(slot) or "").strip()
+        if declared and _same_technology(declared, real):
+            continue
+        if declared:
+            changed.append(f"{slot}: {declared} -> {real}")
+        stack[slot] = real
+    brief["stack"] = stack
+
+    if changed:
+        assumptions = brief.get("assumptions")
+        if not isinstance(assumptions, list):
+            assumptions = []
+        assumptions.append(
+            "The build target is the Flask + React + SQLite profile, so the "
+            "stack was bound to it (" + "; ".join(changed) + ")."
+        )
+        brief["assumptions"] = assumptions
+
+
+def _same_technology(declared: str, real: str) -> bool:
+    """True when the declared choice is the profile's, however it was spelled."""
+    text = declared.lower()
+    for token in re.split(r"[^a-z0-9+]+", real.lower()):
+        if len(token) > 2 and token in text:
+            return True
+    return False
+
+
+def build_proposal(description: str, data: dict | None = None,
+                   progress=None, save: bool = True,
+                   path: str = PROPOSAL_PATH,
+                   language: str = "") -> dict:
+    """Run the whole pipeline and return the finished proposal."""
+    def say(message: str):
+        if progress:
+            progress(message)
+
+    data = data or blank_proposal()
+    data["user_description"] = description
+
+    say("  [1/5] building the binding brief...")
+    brief = build_brief(description, language)
+    data["project_brief"] = brief
+    data["detected_language"] = brief.get("content_language")
+    say(f"        {brief['project_name']} | {brief['project_type']} | {brief['content_language']}")
+
+    say("  [2/5] answering all sections against the brief...")
+    fill_all(data, description, progress=say)
+
+    say("  [3/5] local quality gates...")
+    failures = run_gates(data)
+    say(f"        {len(failures)} answers flagged")
+
+    say("  [4/5] cross-section contradiction audit...")
+    audit_result = audit(data, progress=say)
+    data["audit"] = audit_result
+    say(f"        status={audit_result['status']}, "
+        f"{len(audit_result.get('contradictions', []))} contradictions")
+
+    for round_no in range(1, MAX_REPAIR_ROUNDS + 1):
+        if not failures and not audit_result.get("contradictions"):
+            break
+        say(f"  [5/5] repair round {round_no}...")
+        repair(data, description, failures, audit_result, progress=say)
+        failures = run_gates(data)
+        if failures:
+            say(f"        {len(failures)} still flagged after rewrite")
+        audit_result = audit(data)
+        data["audit"] = audit_result
+
+    run_gates(data)
+    if save:
+        save_proposal(data, path)
+    return data
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Change requests
+# ══════════════════════════════════════════════════════════════════════
+
+
+def apply_change(data: dict, request: str, progress=None) -> dict:
+    """
+    Apply a change in one step.
+
+    The original asked the user what they wanted to change *after* they had
+    already said so, then patched one or two answers and left the other 56
+    describing the old project. Here the brief is updated first, then every
+    answer the change touches is regenerated from the new brief.
+    """
+    def say(message: str):
+        if progress:
+            progress(message)
+
+    brief = data.get("project_brief") or {}
+    description = data.get("user_description") or ""
+
+    inventory = "\n".join(
+        f'{item["id"]} [{section}] {item["question"]}'
+        for section, item in iter_items(data)
+    )
+
+    prompt = f"""The client wants a change to their project proposal.
+
+Their request: \"\"\"{request}\"\"\"
+
+Current binding brief:
+{_brief_block(brief)}
+
+Questions in the proposal:
+{inventory}
+
+Do two things:
+1. Produce the updated brief with the change applied. Keep every field, change
+   only what the request affects. Keep core_features and
+   explicitly_out_of_scope disjoint and consistent with has_payments.
+2. List the ids of every answer that must be rewritten because of this change,
+   including knock-on effects. A change to payments, for example, also touches
+   scope, data model, security and the feature list.
+
+Return ONLY:
+{{"brief": {{...the full updated brief...}}, "affected_ids": ["id", ...], "summary": "one sentence"}}"""
+
+    try:
+        payload = ask_json(
+            prompt,
+            "You update project briefs precisely. JSON only.",
+            want="object",
+            temperature=0.2,
+            max_tokens=4000,
+        )
+    except AIError as exc:
+        return {"ok": False, "error": str(exc), "updated": 0}
+
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "change plan was not a JSON object", "updated": 0}
+
+    new_brief = payload.get("brief")
+    if isinstance(new_brief, dict):
+        merged = dict(brief)
+        merged.update({k: v for k, v in new_brief.items() if k in _BRIEF_KEYS})
+        if merged.get("has_payments"):
+            merged["explicitly_out_of_scope"] = [
+                x for x in merged.get("explicitly_out_of_scope", [])
+                if not _contains(str(x), _ECOMMERCE_OUT + ["e-commerce", "ecommerce", "payment"])
+            ]
+        data["project_brief"] = merged
+        brief = merged
+
+    affected = [
+        str(x) for x in (payload.get("affected_ids") or [])
+        if item_by_id(data, str(x))
+    ]
+    if not affected:
+        return {"ok": False, "error": "no answers matched the request", "updated": 0}
+
+    say(f"    {len(affected)} answers affected")
+
+    reason = f"the client changed the project: {request}"
+    sections = {item["id"]: section for section, item in iter_items(data)}
+    updated = 0
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        futures = {}
+        for item_id in affected:
+            target = item_by_id(data, item_id)
+            if target is None:
+                continue
+            futures[
+                pool.submit(
+                    _repair_one, target, sections[item_id],
+                    [reason, "must match the updated brief exactly"],
+                    brief, description, "",
+                )
+            ] = item_id
+
+        for future in as_completed(futures):
+            item_id = futures[future]
+            text = future.result()
+            target = item_by_id(data, item_id)
+            if text and target is not None:
+                target["answer"] = text
+                target["issues"] = []
+                target["sufficient"] = None
+                target["consistent"] = None
+                updated += 1
+
+    failures = run_gates(data)
+    audit_result = audit(data)
+    data["audit"] = audit_result
+    if failures or audit_result.get("contradictions"):
+        repair(data, description, failures, audit_result, progress=say)
+        run_gates(data)
+        data["audit"] = audit(data)
+
+    data["confirmed"] = False
+    data["user_confirmed"] = False
+
+    return {
+        "ok": True,
+        "updated": updated,
+        "affected": affected,
+        "summary": str(payload.get("summary") or ""),
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Markdown rendering
+# ══════════════════════════════════════════════════════════════════════
+
+
+def render_markdown(data: dict, path: str = MARKDOWN_PATH) -> str:
+    brief = data.get("project_brief") or {}
+    report = quality_report(data)
+
+    out = [f"# {brief.get('project_name') or 'Project Proposal'}", ""]
+
+    if brief.get("one_liner"):
+        out += [f"> {brief['one_liner']}", ""]
+
+    if brief:
+        out += ["## Brief", ""]
+        rows = [
+            ("Type", brief.get("project_type")),
+            ("Audience", brief.get("target_audience")),
+            ("Language", brief.get("content_language")),
+            ("Payments", "yes" if brief.get("has_payments") else "no"),
+            ("User accounts", "yes" if brief.get("has_user_accounts") else "no"),
+            ("Stack", ", ".join(f"{k}: {v}" for k, v in (brief.get("stack") or {}).items())),
+            ("Timeline", brief.get("timeline")),
+            ("Budget", brief.get("budget_band")),
+        ]
+        out += ["| Field | Value |", "| --- | --- |"]
+        out += [f"| {k} | {v} |" for k, v in rows if v]
+        out.append("")
+
+        if brief.get("core_features"):
+            out += ["**In scope:** " + ", ".join(map(str, brief["core_features"])), ""]
+        if brief.get("explicitly_out_of_scope"):
+            out += ["**Out of scope:** " + ", ".join(map(str, brief["explicitly_out_of_scope"])), ""]
+
+    out += [
+        "## Quality",
+        "",
+        f"- Answered: {report['answered']}/{report['total']}",
+        f"- Passed local checks: {report['gate_passed']}/{report['total']}",
+        f"- Audit: {report['audit_status']} ({report['contradictions']} contradictions)",
+        f"- Score: {report['score']}/100",
+        "",
+    ]
+
+    for section, items in data["project_proposal"].items():
+        out += [f"## {section.replace('_', ' ').title()}", ""]
+        for item in items:
+            answer = item.get("answer") or "_Not answered yet_"
+            if item.get("sufficient") and item.get("consistent") is not False:
+                status = "OK"
+            elif not str(item.get("answer") or "").strip():
+                status = "EMPTY"
+            else:
+                status = "NEEDS WORK"
+            out += [f"### {item['question']}", "", answer, ""]
+            if status != "OK":
+                detail = "; ".join(item.get("issues") or []) or "flagged by audit"
+                out += [f"`{status}` - {detail}", ""]
+
+    text = "\n".join(out)
+    _atomic_write(path, text)
+    return text

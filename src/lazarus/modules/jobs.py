@@ -1,0 +1,252 @@
+"""
+Background jobs, so a build does not happen inside a request.
+
+A full build is seventy-five model calls. Nothing survives being done inside
+`POST /api/chat`: the browser gives up, and any proxy in front of the app gives
+up sooner. So the request starts a thread and returns a job id, and the chat
+page polls `GET /api/build/<job>` until the job reports it is finished.
+
+The work function is handed a `Job` and talks back through it:
+
+    def work(job):
+        job.plan(81)
+        for i, instruction in enumerate(program, 1):
+            if job.stopping:
+                return
+            job.step(f"{instruction['op']} {instruction['target']}")
+            ...
+            job.log("wrote backend/app.py")
+
+`stopping` is polled rather than enforced: a thread cannot be killed safely
+mid-write, and the executor is writing files. It checks between instructions,
+where stopping leaves the project consistent and resumable.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+import traceback
+import uuid
+
+# Enough log to show what happened, bounded so a long build cannot grow without
+# limit in a process that stays up for weeks.
+_LOG_LIMIT = 500
+
+# Finished jobs are kept so a poll that arrives after the job ends still gets an
+# answer instead of "unknown job", which the page would have to treat as an
+# error. Only the most recent few: they hold their whole log.
+_KEEP_FINISHED = 8
+
+RUNNING = "running"
+DONE = "done"
+FAILED = "failed"
+STOPPED = "stopped"
+
+
+class Job:
+    """One unit of background work and everything the poller wants to know."""
+
+    def __init__(self, kind: str, label: str = ""):
+        self.id = uuid.uuid4().hex[:12]
+        self.kind = kind
+        self.label = label
+        self.state = RUNNING
+        self.total = 0
+        self.done = 0
+        self.now = ""
+        self.error = ""
+        self.result = None
+        self.started = time.time()
+        self.finished = 0.0
+        self._log: list[str] = []
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        # Set by `at()`. A job that numbers its own steps has already counted
+        # the one it is on, so `_finish` must not add another.
+        self._numbered = False
+
+    # ===== written by the worker =====
+
+    def plan(self, total: int) -> None:
+        """Declare how many steps there are, once it is known."""
+        with self._lock:
+            self.total = int(total)
+
+    def step(self, now: str) -> None:
+        """Begin a step. Counts the previous one as finished."""
+        with self._lock:
+            if self.now:
+                self.done += 1
+            self.now = now
+
+    def at(self, index: int, now: str) -> None:
+        """
+        Begin a *numbered* step, when the worker knows which one it is.
+
+        `step()` counts, which suits the executor: it walks a list and every
+        call is the next one. The blueprint does not work that way -- it
+        announces "[3/10]", skips stages that are already done on a resume, and
+        would have its counter drift the moment one is skipped. Here the worker
+        states the number instead, and it only ever moves forward so a resumed
+        run cannot appear to go backwards.
+
+        `_numbered` records that this job counts its own steps, so finishing it
+        does not add the extra one `step()` callers rely on.
+        """
+        with self._lock:
+            self._numbered = True
+            self.done = max(self.done, max(0, int(index)))
+            self.now = now
+
+    def log(self, line: str) -> None:
+        with self._lock:
+            self._log.append(str(line))
+            if len(self._log) > _LOG_LIMIT:
+                del self._log[:-_LOG_LIMIT]
+
+    @property
+    def stopping(self) -> bool:
+        """True once someone asked the job to stop. Worker polls this."""
+        return self._stop.is_set()
+
+    # ===== read by the poller =====
+
+    def snapshot(self) -> dict:
+        """A plain dict for JSON. Never leaks the lock or the event."""
+        with self._lock:
+            return {
+                "id": self.id,
+                "kind": self.kind,
+                "label": self.label,
+                "state": self.state,
+                "done": self.done,
+                "total": self.total,
+                "now": self.now,
+                "error": self.error,
+                "log": list(self._log),
+                "elapsed": round((self.finished or time.time()) - self.started, 1),
+            }
+
+    def tail(self, count: int = 12) -> list[str]:
+        with self._lock:
+            return list(self._log[-count:])
+
+    # ===== lifecycle =====
+
+    def request_stop(self) -> None:
+        self._stop.set()
+
+    def _finish(self, state: str, error: str = "") -> None:
+        with self._lock:
+            # A worker that returns without a failure has finished its last
+            # step; counting it here is what makes a completed job read 81/81
+            # rather than 80/81. A job driven by `at()` has already counted
+            # that step itself, so adding one there would report 11/10.
+            if state == DONE and self.now and not self._numbered:
+                self.done += 1
+            if state == DONE and self._numbered and self.total:
+                # A stage the engine skipped on a resume is still done as far
+                # as the bar is concerned: a finished job reads full, never
+                # stuck at 8/10 because two stages had nothing left to do.
+                self.done = self.total
+            self.now = ""
+            self.state = state
+            self.error = error
+            self.finished = time.time()
+
+
+class Registry:
+    """Every job this process has run, and the one running now."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs: dict[str, Job] = {}
+        self._order: list[str] = []
+        self._active: Job | None = None
+
+    # ===== queries =====
+
+    def get(self, job_id: str) -> Job | None:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def finished(self) -> list[Job]:
+        """
+        Every job that has stopped, oldest first.
+
+        The poll route records a finished job's reply the first time it
+        collects it, so a browser that stopped polling -- a reload, a closed
+        tab, a dropped connection -- left the reply unrecorded and the chat
+        history missing a line that a stage really did produce. This lets a
+        route sweep up those replies afterwards.
+        """
+        with self._lock:
+            return [self._jobs[jid] for jid in self._order
+                    if self._jobs[jid].state != RUNNING]
+
+    def active(self) -> Job | None:
+        """The running job, or None. Clears itself once the thread is done."""
+        with self._lock:
+            if self._active is not None and self._active.state != RUNNING:
+                self._active = None
+            return self._active
+
+    # ===== running =====
+
+    def start(self, kind: str, work, *, label: str = "") -> Job:
+        """
+        Run `work(job)` on a thread and hand back the job.
+
+        One at a time. Two concurrent builds would race over the same project
+        directory and the same `program.json`, and the second would overwrite
+        the first's progress with its own stale copy.
+        """
+        with self._lock:
+            if self._active is not None and self._active.state == RUNNING:
+                raise Busy(self._active)
+            job = Job(kind, label)
+            self._jobs[job.id] = job
+            self._order.append(job.id)
+            self._active = job
+            self._prune()
+
+        thread = threading.Thread(
+            target=self._run, args=(job, work), name=f"lazarus-{kind}-{job.id}",
+            daemon=True)
+        thread.start()
+        return job
+
+    @staticmethod
+    def _run(job: Job, work) -> None:
+        try:
+            job.result = work(job)
+        except Exception as exc:  # noqa: BLE001 -- a dead thread must report why
+            # The traceback goes to the log rather than to the page: the user
+            # gets the message, and whoever is looking at the log gets the
+            # frames. Losing it entirely is how a failed build becomes
+            # "something went wrong" with nothing to act on.
+            job.log("TRACEBACK\n" + traceback.format_exc())
+            job._finish(FAILED, str(exc) or exc.__class__.__name__)
+            return
+        job._finish(STOPPED if job.stopping else DONE)
+
+    def _prune(self) -> None:
+        """Drop the oldest finished jobs. Caller holds the lock."""
+        finished = [jid for jid in self._order
+                    if self._jobs[jid].state != RUNNING]
+        for jid in finished[:-_KEEP_FINISHED] if len(finished) > _KEEP_FINISHED else []:
+            self._jobs.pop(jid, None)
+            self._order.remove(jid)
+
+
+class Busy(RuntimeError):
+    """Raised when a second job is started while one is still running."""
+
+    def __init__(self, job: Job):
+        super().__init__(f"a {job.kind} job is already running")
+        self.job = job
+
+
+# The app uses one registry. Tests make their own rather than sharing this.
+registry = Registry()
