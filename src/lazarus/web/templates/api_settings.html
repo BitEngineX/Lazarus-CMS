@@ -255,7 +255,10 @@ function testSaved(i){
     const el=document.getElementById('model-result-'+i);
     if(!el){return;}
     el.className='model-result loading';el.textContent='Testing '+m.name+'...';el.style.display='block';
-    fetch('/api/test-model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_url:m.url,api_key:m.key,model:m.name})}).then(r=>r.json()).then(d=>{
+    // The key never reaches the browser -- models-list ships redacted -- so
+    // the index is what identifies the entry and the server resolves its own
+    // stored key. Sending m.key here would send undefined.
+    fetch('/api/test-model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model_index:i})}).then(r=>r.json()).then(d=>{
         el.className=d.ok?'model-result success':'model-result error';
         el.textContent=d.ok?'OK: '+d.response:d.error;
     });
@@ -265,7 +268,9 @@ function useSaved(i){
     const el=document.getElementById('model-result-'+i);
     if(!el){return;}
     el.className='model-result loading';el.textContent='Activating '+m.name+'...';el.style.display='block';
-    fetch('/api/save-api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_url:m.url,api_key:m.key,api_model:m.name})}).then(r=>r.json()).then(d=>{
+    // model_index, not a key: activation copies url+key+model together on the
+    // server, so the active provider is never paired with a stale key.
+    fetch('/api/save-api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model_index:i})}).then(r=>r.json()).then(d=>{
         el.className=d.ok?'model-result success':'model-result error';
         el.textContent=d.ok?'Activated: '+m.name:d.error;
         loadActiveModel();

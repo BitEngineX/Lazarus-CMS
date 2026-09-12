@@ -663,10 +663,12 @@ class Session:
         try:
             # The settings page chooses the build depth; a "quick" build
             # compiles only the backend core so a test project is ready in
-            # minutes instead of an hour.
-            depth = (self.config.data or {}).get("build_depth") or "standard"
+            # minutes instead of an hour. "quick" is also the default: a build
+            # the user can repeat in minutes is the one they stay in the loop
+            # for. "standard" is the deliberate upgrade from settings.
+            depth = (self.config.data or {}).get("build_depth") or "quick"
             if depth not in ("standard", "quick"):
-                depth = "standard"
+                depth = "quick"
             program = compiler_engine.compile_blueprint(
                 blueprint, depth=depth,
                 blueprint_path=str(project.blueprint_path))

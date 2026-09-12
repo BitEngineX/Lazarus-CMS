@@ -93,6 +93,9 @@
     <div class="chat-input-area">
         <div class="chat-input-wrap">
             <textarea class="chat-input" id="chatInput" placeholder="Describe your website..." rows="1" onkeydown="handleKey(event)"></textarea>
+            <button class="chat-send" id="stopBtn" onclick="requestStop()" title="توقف کار جاری" style="display:none;background:var(--danger);">
+                <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            </button>
             <button class="chat-send" id="sendBtn" onclick="sendMsg()">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
             </button>
@@ -104,6 +107,7 @@
 const chatMessages=document.getElementById('chatMessages');
 const chatInput=document.getElementById('chatInput');
 const sendBtn=document.getElementById('sendBtn');
+const stopBtn=document.getElementById('stopBtn');
 const chatEmpty=document.getElementById('chatEmpty');
 const stageBar=document.getElementById('stageBar');
 const stageTrack=document.getElementById('stageTrack');
@@ -248,6 +252,7 @@ function poll(jobId,node){
         updateStages(data.state,null);
         render(data);
         sendBtn.disabled=false;
+        stopBtn.style.display='none';
     }).catch(err=>{
         // A dropped poll is not a dead job -- the thread is still building.
         // Keep asking rather than abandoning a build that is still running.
@@ -284,6 +289,7 @@ function sendMsg(){
             // The reply above only says a stage started; the answer comes later.
             // The send button stays disabled until the job reports finished.
             setTimeout(()=>poll(data.job,null),1500);
+            stopBtn.style.display='';
             return;
         }
         sendBtn.disabled=false;
@@ -292,6 +298,24 @@ function sendMsg(){
         if(loading)loading.remove();
         addMessage('Error: '+err,'bot');
         sendBtn.disabled=false;
+    });
+}
+
+// A stage can run for a very long time, and the cooperative stop points are
+// already checked inside every stage -- proposal review waits, the executor
+// checks between instructions, the install checks between commands. This just
+// reaches the machinery: `Job.request_stop` flips a flag the worker polls.
+// Stopping is cooperative, so the button stays visible until the poll reports
+// the job actually finished.
+function requestStop(){
+    stopBtn.disabled=true;
+    fetch('/api/stop',{method:'POST'}).then(r=>r.json()).then(data=>{
+        addMessage(data.response||data.error||'...','bot');
+        stopBtn.disabled=false;
+        if(data.status!=='working')stopBtn.style.display='none';
+    }).catch(err=>{
+        addMessage('Error: '+err,'bot');
+        stopBtn.disabled=false;
     });
 }
 
@@ -311,6 +335,7 @@ fetch('/api/chat-history').then(r=>r.json()).then(data=>{
         // Rejoin the running job: same poll loop, and the send button stays
         // disabled until it reports finished, exactly as if we had started it.
         sendBtn.disabled=true;
+        stopBtn.style.display='';
         poll(data.job,null);
     }
 }).catch(()=>{});

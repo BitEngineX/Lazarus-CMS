@@ -195,8 +195,7 @@
                             <input type="password" name="password" class="form-input" placeholder="••••••••" required autocomplete="current-password">
                         </div>
                     </div>
-                    <div class="security-check" id="secCheck"><div style="text-align:center"><div class="spinner"></div><div>Loading security check...</div></div></div>
-                    <button type="submit" class="submit-btn" id="submitBtn" disabled>Sign in</button>
+                    <button type="submit" class="submit-btn" id="submitBtn">Sign in</button>
                 </form>
             </div>
         </div>
@@ -209,11 +208,14 @@
         // Cursor glow
         document.addEventListener('mousemove',e=>{const g=document.getElementById('cursorGlow');g.style.left=e.clientX+'px';g.style.top=e.clientY+'px';});
 
-        // Security check
-        setTimeout(()=>{document.getElementById('secCheck').innerHTML='<div style="text-align:center"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg><div style="color:#22c55e;margin-top:4px">Security check passed</div></div>';document.getElementById('submitBtn').disabled=false;},2500);
+        // The old code faked a 2.5s "Security check" spinner here before
+        // enabling the submit button -- a delay with no check behind it. The
+        // real protection (session CSRF token, PBKDF2, rate limit) runs on the
+        // server for every POST; nothing honest is performed client-side, so
+        // nothing is performed client-side.
 
         // Nav typing
-        const navPhrases=['pip install lazarus-cms','lazarus --host 0.0.0.0','build "landing page"','deploy --instant'];
+        const navPhrases=['pip install -e .','lazarus --host 0.0.0.0','describe your site in chat','proposal → blueprint → build'];
         const navEl=document.getElementById('navTyped');let nI=0,nC=0,nD=false;
         function navType(){const c=navPhrases[nI];if(!nD){navEl.textContent=c.substring(0,nC+1);nC++;if(nC===c.length){nD=true;setTimeout(()=>{nD=false;nC=0;nI=(nI+1)%navPhrases.length;navType();},2000);return;}setTimeout(navType,60+Math.random()*30);}else{navEl.textContent=c.substring(0,nC-1);nC--;if(nC===0){nD=false;nI=(nI+1)%navPhrases.length;setTimeout(navType,400);return;}setTimeout(navType,20);}}
         setTimeout(navType,1000);

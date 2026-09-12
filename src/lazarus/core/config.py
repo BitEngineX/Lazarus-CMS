@@ -48,7 +48,11 @@ class Config:
             "api": {"url": "", "key": "", "model": "mimo-v2.5-free"},
             "models": [],
             "trust_proxy": False,
-            "build_depth": "standard",
+            # "quick" is the default depth: a build that answers in minutes and
+            # can be repeated is what keeps a user in the loop at all. "standard"
+            # (React frontend, npm, the full profile) is the deliberate upgrade,
+            # chosen in settings -- not a 2-6 hour surprise on the first try.
+            "build_depth": "quick",
             "is_first_run": True,
         }
         # Plaintext is kept ONLY in memory for this process so __main__ can
@@ -80,7 +84,7 @@ class Config:
         self.data.setdefault("models", [])
         self.data.setdefault("domain", "")
         self.data.setdefault("trust_proxy", False)
-        self.data.setdefault("build_depth", "standard")
+        self.data.setdefault("build_depth", "quick")
         self.data.setdefault("is_first_run", False)
 
         # Older versions never cleared is_first_run after setup. If the username
@@ -171,6 +175,16 @@ class Config:
         # Also redact the nested api.key if present
         if "api" in safe and isinstance(safe["api"], dict):
             safe["api"] = {k: v for k, v in safe["api"].items() if k != "key"}
+        # Saved model keys are secrets in exactly the same sense as api.key --
+        # one provider credential per saved entry. `public_data` feeds four
+        # templates; redacting only the active key would still hand every
+        # stored key to whatever renders (or logs) the context.
+        if isinstance(safe.get("models"), list):
+            safe["models"] = [
+                {k: v for k, v in m.items() if k != "key"}
+                if isinstance(m, dict) else m
+                for m in safe["models"]
+            ]
         return safe
 
     # ===== generators =====

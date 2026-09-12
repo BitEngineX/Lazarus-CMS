@@ -139,10 +139,14 @@
             </div>
             <div class="dash-section">
                 <div class="dash-section-header"><span class="dash-section-title">Recent Activity</span></div>
+                <!-- Only what is actually known at render time. The old list
+                     claimed "Server started" and "logged in" had each happened
+                     a moment ago, on every reload -- claims the server had no
+                     way to back. -->
                 <div class="dash-activity">
-                    <div class="activity-item"><div class="activity-dot green"></div><span class="activity-text">Server <strong>started</strong></span><span class="activity-time">just now</span></div>
-                    <div class="activity-item"><div class="activity-dot blue"></div><span class="activity-text">User <strong>{{ session.get('user', 'Admin') }}</strong> logged in</span><span class="activity-time">just now</span></div>
-                    <div class="activity-item"><div class="activity-dot" style="background:#a78bfa;"></div><span class="activity-text">Lazarus <strong>v{{ version }}</strong> ready</span><span class="activity-time">ready</span></div>
+                    <div class="activity-item"><div class="activity-dot green"></div><span class="activity-text">Server <strong>running</strong></span><span class="activity-time">live</span></div>
+                    <div class="activity-item"><div class="activity-dot blue"></div><span class="activity-text">Signed in as <strong>{{ session.get('user', 'Admin') }}</strong></span></div>
+                    <div class="activity-item"><div class="activity-dot" style="background:#a78bfa;"></div><span class="activity-text">Lazarus <strong>v{{ version }}</strong> ready</span></div>
                 </div>
             </div>
         </div>

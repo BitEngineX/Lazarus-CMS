@@ -207,6 +207,22 @@ def _progress(snap):
     return " · ".join(parts)
 
 
+def _saved_model(config, index):
+    """
+    The saved model entry an index refers to, or None.
+
+    Model keys live only server-side (public_data and /api/models-list both
+    redact them), so a page action on a saved model -- test it, activate it --
+    must resolve the entry here and read the key here. An out-of-range index
+    from a stale tab is a client problem, not a server fault.
+    """
+    models = config.data.get("models", [])
+    if not isinstance(index, int) or not 0 <= index < len(models):
+        return None
+    entry = models[index]
+    return entry if isinstance(entry, dict) else None
+
+
 def _serve(path):
     ext = path.suffix.lower()
     ct = CONTENT_TYPES.get(ext, "application/octet-stream")
@@ -508,6 +524,21 @@ def create_app():
             _remember("assistant", result.get("response", ""))
         return jsonify(result)
 
+    @app.route("/api/stop", methods=["POST"])
+    def api_stop():
+        """
+        Ask the running stage to stop at its next safe point.
+
+        The machinery has always existed -- `Session.stop`, `Job.request_stop`
+        and the cooperative checks inside every long stage -- but nothing on
+        the page could reach it, so a fifteen-minute blueprint ran to the end
+        no matter what the user did. `stop()` is safe to call when nothing
+        runs: it answers with the "nothing is running" message instead.
+        """
+        if not require_login():
+            return jsonify({"error": "login"}), 401
+        return jsonify(chat_session.Session(cfg()).stop())
+
     @app.route("/api/build/<job_id>")
     def api_build(job_id):
         """
@@ -589,6 +620,19 @@ def create_app():
         api_url = data.get("api_url") or config.data["api"]["url"]
         api_key = data.get("api_key") or config.data["api"]["key"]
         model = data.get("model") or config.data["api"]["model"]
+        # A saved model is tested with its OWN key, resolved here by index.
+        # The browser never holds one -- /api/models-list ships redacted -- so
+        # a page that could only send what it has would test the active key
+        # against the saved model's URL and answer a question nobody asked.
+        idx = data.get("model_index")
+        if isinstance(idx, int):
+            saved = _saved_model(config, idx)
+            if saved is None:
+                return jsonify({"ok": False,
+                                "error": "مدل ذخیره‌شده پیدا نشد"})
+            api_url = saved.get("url") or api_url
+            api_key = saved.get("key") or api_key
+            model = saved.get("name") or model
         if not api_url or not api_key:
             return jsonify({"ok": False, "error": "URL و Key الزامی است"})
         url = api_url.rstrip("/")
@@ -649,12 +693,26 @@ def create_app():
             return jsonify({"error": "login"}), 401
         config = cfg()
         data = request.get_json(silent=True) or {}
-        if data.get("api_url"):
-            config.data["api"]["url"] = data["api_url"]
-        if data.get("api_key"):
-            config.data["api"]["key"] = data["api_key"]
-        if data.get("api_model"):
-            config.data["api"]["model"] = data["api_model"]
+        # "Use" on a saved model activates the whole entry -- url, key and
+        # model id together, resolved server-side by index. Activating url
+        # and model while silently keeping the old key (the old behaviour,
+        # once the page could no longer send a key) pairs a provider with a
+        # credential that was never meant for it.
+        idx = data.get("model_index")
+        if isinstance(idx, int):
+            saved = _saved_model(config, idx)
+            if saved is None:
+                return jsonify({"error": "مدل ذخیره‌شده پیدا نشد"})
+            config.data["api"]["url"] = saved.get("url", "")
+            config.data["api"]["key"] = saved.get("key", "")
+            config.data["api"]["model"] = saved.get("name", "")
+        else:
+            if data.get("api_url"):
+                config.data["api"]["url"] = data["api_url"]
+            if data.get("api_key"):
+                config.data["api"]["key"] = data["api_key"]
+            if data.get("api_model"):
+                config.data["api"]["model"] = data["api_model"]
         config.save()
         return jsonify({"ok": True})
 
