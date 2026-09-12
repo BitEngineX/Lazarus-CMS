@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lazarus-cms"
+# Read from lazarus.__version__ via [tool.setuptools.dynamic] below, so the
+# packaged version and the version the app reports can never disagree.
+dynamic = ["version"]
+description = "AI-Powered CMS that builds websites from a chat prompt"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "flask>=3.0",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+lazarus = "lazarus.__main__:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "lazarus.__version__" }
+
+[tool.pytest.ini_options]
+# Without this, `pytest` imports whatever `lazarus` is installed in
+# site-packages rather than the one in src/ -- so an old installed copy gets
+# tested and the working tree does not, silently, with everything green.
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+# The engine reads its blank templates at runtime, so they have to ship with
+# the wheel like the HTML templates do. Only the blanks: a filled proposal or
+# blueprint belongs to one project and is written to the workspace instead --
+# see `engine/paths.py`, which draws exactly that line.
+lazarus = [
+    "web/templates/*.html",
+    "skills.md",
+    "engine/json/*_blank.json",
+]

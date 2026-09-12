@@ -1,0 +1,519 @@
+"""Web tests: preview route, auth gating, path traversal, rate limit."""
+import re
+
+import pytest
+
+from lazarus.core.config import Config
+
+
+_CSRF_INPUT = re.compile(r'name="csrf_token" value="([^"]+)"')
+
+
+def _csrf_of(client) -> str:
+    """Mint the session's CSRF token by rendering any form-bearing page.
+
+    The token lives in the session and is injected into every template, so a
+    GET is enough to create it; the POST that follows must carry it back or
+    csrf_protect rejects the request with 400 before the route even runs.
+    """
+    page = client.get("/admin/login").get_data(as_text=True)
+    found = _CSRF_INPUT.search(page)
+    assert found, "login page rendered without a csrf_token field"
+    return found.group(1)
+
+
+def _login(client, username="ali", password="testpass123"):
+    return client.post("/admin/login", data={
+        "username": username,
+        "password": password,
+        "csrf_token": _csrf_of(client),
+    })
+
+
+def _post_json(client, path, payload):
+    """An authenticated JSON POST, carrying the session's CSRF header.
+
+    This is the test-suite twin of the fetch wrapper in base.html, which adds
+    X-CSRF-Token to every state-changing call it makes.
+    """
+    return client.post(path, json=payload,
+                       headers={"X-CSRF-Token": client.csrf_token})
+
+
+@pytest.fixture
+def app_ctx(tmp_path, monkeypatch):
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    cfg = Config()
+    password = cfg.generated_password
+    cfg.complete_setup("ali", "testpass123")
+
+    out = cfg.output_dir
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "index.html").write_text(
+        "<!DOCTYPE html><html><body>GENERATED SITE</body></html>", "utf-8")
+    (out / "style.css").write_text("body{color:red}", "utf-8")
+
+    # A secret sitting outside the output dir — traversal must not reach it.
+    (tmp_path / "secret.html").write_text("TOP SECRET", "utf-8")
+
+    from lazarus.web.app import create_app
+    app = create_app()
+    app.config.update(TESTING=True)
+    return app, cfg, password
+
+
+@pytest.fixture
+def client(app_ctx):
+    app, _, _ = app_ctx
+    return app.test_client()
+
+
+@pytest.fixture
+def auth_client(app_ctx):
+    app, _, _ = app_ctx
+    c = app.test_client()
+    r = _login(c)
+    assert r.status_code == 302, f"login failed: {r.status_code}"
+    # The token lives in the session, so re-rendering any page hands the same
+    # one back; stash it for the JSON posts below.
+    c.csrf_token = _csrf_of(c)
+    return c
+
+
+# ===== the reported bug =====
+
+def test_preview_route_exists(client):
+    """Regression: admin linked to /preview/... which had no route -> Not found."""
+    r = client.get("/preview/index.html")
+    assert r.status_code == 200
+    assert b"GENERATED SITE" in r.data
+
+
+def test_admin_view_link_actually_resolves(auth_client):
+    page = auth_client.get("/admin").get_data(as_text=True)
+    assert "/preview/index.html" in page
+    assert auth_client.get("/preview/index.html").status_code == 200
+
+
+def test_preview_serves_css_with_right_type(client):
+    r = client.get("/preview/style.css")
+    assert r.status_code == 200
+    assert "text/css" in r.headers["Content-Type"]
+
+
+def test_preview_missing_file_404(client):
+    assert client.get("/preview/nope.html").status_code == 404
+
+
+# ===== path traversal =====
+
+@pytest.mark.parametrize("attack", [
+    "../secret.html",
+    "../../secret.html",
+    "..%2f..%2fsecret.html",
+    "foo/../../secret.html",
+])
+def test_traversal_blocked(client, attack):
+    for prefix in ("/preview/", "/"):
+        r = client.get(prefix + attack)
+        assert r.status_code == 404, f"{prefix}{attack} leaked"
+        assert b"TOP SECRET" not in r.data
+
+
+def test_disallowed_extension_blocked(client):
+    assert client.get("/../.lazarus/config.json").status_code == 404
+    assert client.get("/preview/anything.exe").status_code == 404
+
+
+# ===== auth =====
+
+@pytest.mark.parametrize("path", [
+    "/admin", "/admin/chat", "/admin/settings", "/admin/settings/api",
+])
+def test_admin_pages_require_login(client, path):
+    r = client.get(path)
+    assert r.status_code == 302
+    assert "/admin/login" in r.headers["Location"]
+
+
+@pytest.mark.parametrize("path", [
+    "/api/chat", "/api/save-password", "/api/save-api", "/api/add-model",
+])
+def test_api_post_requires_login(client, path):
+    assert client.post(path, json={}).status_code == 401
+
+
+def test_api_get_requires_login(client):
+    assert client.get("/api/chat-history").status_code == 401
+    assert client.get("/api/models-list").status_code == 401
+
+
+def test_login_with_wrong_password_fails(client):
+    r = client.get("/admin")
+    assert r.status_code == 302
+    r = _login(client, password="nope")
+    assert r.status_code == 200
+    assert client.get("/admin").status_code == 302
+
+
+def test_logout_clears_session(auth_client):
+    assert auth_client.get("/admin").status_code == 200
+    auth_client.get("/logout")
+    assert auth_client.get("/admin").status_code == 302
+
+
+def test_login_rate_limited(client):
+    # One token is reused for all attempts: csrf_protect runs before the
+    # throttle, so a fresh token per attempt would test the limiter, not the
+    # limiter under a real browser session that mints the token once.
+    token = _csrf_of(client)
+    codes = [client.post("/admin/login",
+                         data={"username": "ali", "password": "bad",
+                               "csrf_token": token}).status_code
+             for _ in range(12)]
+    assert 429 in codes
+
+
+# ===== secret leakage =====
+
+def test_admin_page_leaks_no_secrets(auth_client, app_ctx):
+    _, cfg, _ = app_ctx
+    cfg.data["api"]["key"] = "sk-super-secret-key"
+    cfg.add_model("provider-b", "https://b.example/v1", "sk-saved-model-key")
+    cfg.save()
+    for path in ("/admin", "/admin/settings", "/admin/chat",
+                 "/admin/settings/api"):
+        body = auth_client.get(path).get_data(as_text=True)
+        assert cfg.data["password_hash"] not in body
+        assert cfg.data["secret_key"] not in body
+        assert "sk-super-secret-key" not in body
+        assert "sk-saved-model-key" not in body
+
+
+def test_models_list_never_ships_keys(auth_client, app_ctx):
+    """The list the Saved Models page renders is redacted, index-addressable."""
+    _, cfg, _ = app_ctx
+    cfg.add_model("provider-b", "https://b.example/v1", "sk-saved-model-key")
+    data = auth_client.get("/api/models-list").get_json()
+    assert data["models"][0]["name"] == "provider-b"
+    assert "key" not in data["models"][0]
+
+
+def test_use_saved_model_activates_its_own_key(auth_client, app_ctx):
+    """
+    Regression: the page could not send a key (models-list is redacted), so
+    "Use" activated url+model while the OLD active key stayed put -- a provider
+    silently paired with a credential that was never its own. The index is the
+    contract now: the server copies the whole entry.
+    """
+    _, cfg, _ = app_ctx
+    cfg.data["api"].update(url="https://a.example/v1", key="sk-active-key",
+                           model="model-a")
+    cfg.add_model("provider-b", "https://b.example/v1", "sk-b-key")
+    cfg.save()
+
+    r = _post_json(auth_client, "/api/save-api", {"model_index": 0})
+    assert r.status_code == 200
+    fresh = cfg.__class__()
+    assert fresh.data["api"]["url"] == "https://b.example/v1"
+    assert fresh.data["api"]["key"] == "sk-b-key"
+    assert fresh.data["api"]["model"] == "provider-b"
+
+
+def test_use_saved_model_with_bad_index_is_rejected(auth_client, app_ctx):
+    _, cfg, _ = app_ctx
+    cfg.data["api"].update(url="https://a.example/v1", key="sk-active-key",
+                           model="model-a")
+    cfg.save()
+    r = _post_json(auth_client, "/api/save-api", {"model_index": 7})
+    assert r.status_code == 200
+    fresh = cfg.__class__()
+    assert fresh.data["api"]["key"] == "sk-active-key"   # nothing changed
+
+
+def test_test_saved_model_uses_its_own_key(auth_client, app_ctx, monkeypatch):
+    """Testing a saved entry asks the saved URL with the saved key."""
+    _, cfg, _ = app_ctx
+    cfg.data["api"].update(url="https://a.example/v1", key="sk-active-key",
+                           model="model-a")
+    cfg.add_model("provider-b", "https://b.example/v1", "sk-b-key")
+    cfg.save()
+
+    import lazarus.web.app as web_app
+
+    seen = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        seen["url"] = url
+        seen["auth"] = (headers or {}).get("Authorization")
+        return FakeResponse()
+
+    monkeypatch.setattr(web_app.requests, "post", fake_post)
+    r = _post_json(auth_client, "/api/test-model", {"model_index": 0})
+    assert r.get_json()["ok"] is True
+    assert seen["url"] == "https://b.example/v1/chat/completions"
+    assert seen["auth"] == "Bearer sk-b-key"
+
+
+def test_secret_key_not_hardcoded(app_ctx):
+    app, cfg, _ = app_ctx
+    assert app.secret_key == cfg.data["secret_key"]
+    assert app.secret_key != "42f161997178fe6461f6c1f9adff5571"
+
+
+# ===== version =====
+
+def test_pages_show_the_real_version(auth_client):
+    """The version box tracks lazarus.__version__ rather than a typed literal.
+
+    This is the check a hardcoded number could not survive: it asserts the
+    rendered page contains the *current* version, so pinning a literal in the
+    template breaks the test on the next release instead of quietly showing a
+    stale number to whoever opens /admin.
+
+    Only /admin is checked. `/` serves the generated site when one exists, so
+    it renders no template and asserting on it would test the fixture.
+    """
+    from lazarus import __version__
+
+    assert f"v{__version__}" in auth_client.get("/admin").get_data(as_text=True)
+
+
+def test_no_template_hardcodes_a_version():
+    """No template may carry a literal vN.N of its own."""
+    import re
+    from pathlib import Path
+
+    import lazarus.web as web
+
+    templates = Path(web.__file__).parent / "templates"
+    offenders = [
+        f"{path.name}:{line}"
+        for path in sorted(templates.glob("*.html"))
+        for line in re.findall(r"v\d+\.\d+(?:\.\d+)?", path.read_text("utf-8"))
+    ]
+    assert offenders == [], f"hardcoded version(s): {offenders}"
+
+
+def test_no_template_shows_theater_or_fabricated_commands():
+    """
+    Two honesty regressions, pinned:
+    * a 2.5s fake "Security check" spinner that gated the login button while
+      performing no check (the real protections are all server-side);
+    * typing animations advertising CLI commands that do not exist
+      ("build \\"landing page\\"", "deploy --instant", "curl -X POST /api/build").
+      A UI that invents features trains the user to distrust every page.
+    """
+    from pathlib import Path
+
+    import lazarus.web as web
+
+    templates = Path(web.__file__).parent / "templates"
+    for path in sorted(templates.glob("*.html")):
+        text = path.read_text("utf-8")
+        assert "Security check passed" not in text, path.name
+        assert "deploy --instant" not in text, path.name
+        assert "build \\" not in text or "landing page" not in text, path.name
+
+
+def test_admin_activity_says_only_what_is_known(auth_client):
+    """The activity list may not claim events with times it invented."""
+    page = auth_client.get("/admin").get_data(as_text=True)
+    assert "just now" not in page
+    assert "Signed in as" in page
+
+
+def test_packaged_version_matches_the_module():
+    """pyproject declares the version dynamically, so it cannot drift."""
+    import tomllib
+    from pathlib import Path
+
+    import lazarus
+
+    root = Path(lazarus.__file__).resolve().parents[2]
+    data = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))
+    project = data["project"]
+    assert "version" not in project, "a static version would shadow the dynamic one"
+    assert "version" in project.get("dynamic", [])
+    assert data["tool"]["setuptools"]["dynamic"]["version"] == {
+        "attr": "lazarus.__version__"}
+    assert lazarus.__version__
+
+
+# ===== chat guard =====
+
+def test_chat_without_api_configured_returns_message(auth_client):
+    r = _post_json(auth_client, "/api/chat", {"message": "یه سایت بساز"})
+    assert r.status_code == 200
+    assert r.get_json()["status"] == "error"
+
+
+def test_chat_empty_message(auth_client):
+    assert _post_json(auth_client, "/api/chat", {"message": "  "}).status_code == 400
+
+
+# ===== public site =====
+
+def test_root_serves_generated_site(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert b"GENERATED SITE" in r.data
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  The stage indicator, and replies that finish while nobody is looking
+# ═══════════════════════════════════════════════════════════════════════
+
+def _finish(kind, payload=None, boom=None, *, done=3, total=3):
+    """Run a job to completion on the process registry and hand it back."""
+    import time
+
+    from lazarus.modules import jobs
+
+    def work(job):
+        job.plan(total)
+        job.at(done, "working")
+        if boom:
+            raise RuntimeError(boom)
+        return payload
+
+    job = jobs.registry.start(kind, work, label=kind)
+    for _ in range(300):
+        if jobs.registry.get(job.id).state != "running":
+            break
+        time.sleep(0.02)
+    assert jobs.registry.get(job.id).state != "running", "job never finished"
+    return job
+
+
+def test_chat_history_carries_state_and_running_job(auth_client):
+    """The page draws its stage bar from this, so both fields have to be here."""
+    data = auth_client.get("/api/chat-history").get_json()
+    assert set(data) >= {"history", "state", "job"}
+    assert data["state"] == "idle"
+    assert data["job"] == ""
+
+
+def test_every_session_state_is_a_step_on_the_bar(auth_client):
+    """
+    The bar maps states to steps by name. A state the map does not know reads
+    as "nothing finished", so the two lists are checked against each other
+    rather than trusted to stay in step by hand.
+    """
+    from lazarus.modules import session as chat
+
+    page = auth_client.get("/admin/chat").get_data(as_text=True)
+    for state in (chat.PROPOSAL_REVIEW, chat.BLUEPRINT_REVIEW,
+                  chat.PROGRAM_REVIEW, chat.BUILT, chat.LIVE):
+        assert f"{state}:" in page, f"the stage bar has no step for {state}"
+
+
+def test_running_poll_reports_the_conversation_state(auth_client):
+    """
+    Mid-build the bar still has to know which steps are behind it. Without the
+    conversation's state on every poll, the finished steps blank out for the
+    fifteen minutes a blueprint runs and come back only when it ends.
+    """
+    job = _finish("blueprint", {"status": "done", "files": [],
+                                "response": "ok", "state": "blueprint_review"},
+                  done=10, total=10)
+    data = auth_client.get(f"/api/build/{job.id}").get_json()
+    assert data["state"] == "blueprint_review"
+    assert data["done"] == data["total"] == 10
+
+
+def test_failed_poll_still_reports_a_state(auth_client):
+    """A stage that died must not take the whole bar down with it."""
+    job = _finish("blueprint", boom="quota exhausted")
+    data = auth_client.get(f"/api/build/{job.id}").get_json()
+    assert data["status"] == "error"
+    assert data["state"] == "idle"          # the session never moved
+    assert "quota exhausted" in data["response"]
+
+
+def test_reply_survives_a_browser_that_stopped_polling(auth_client):
+    """
+    The reported symptom: a stage finishes, the tab was closed, and the
+    transcript ends on a bare progress line with the reply gone.
+    """
+    _finish("blueprint", {"status": "done", "files": [],
+                          "response": "نقشهٔ فنی آماده شد"})
+    history = auth_client.get("/api/chat-history").get_json()["history"]
+    assert any("نقشهٔ فنی آماده شد" in m["content"] for m in history)
+
+
+def test_swept_reply_is_recorded_exactly_once(auth_client):
+    """The sweep must not re-add what a poll already collected."""
+    job = _finish("blueprint", {"status": "done", "files": [],
+                                "response": "READY-ONCE"})
+    auth_client.get(f"/api/build/{job.id}")    # poll collects it
+    auth_client.get(f"/api/build/{job.id}")    # a late duplicate poll
+    auth_client.get("/api/chat-history")       # reload -> sweep
+    history = auth_client.get("/api/chat-history").get_json()["history"]
+    assert sum(1 for m in history if m["content"] == "READY-ONCE") == 1
+
+
+def test_swept_reply_lands_before_the_next_message(auth_client):
+    """A recovered reply belongs where it happened, not after the next turn."""
+    _finish("blueprint", {"status": "done", "files": [],
+                          "response": "BLUEPRINT-DONE"})
+    _post_json(auth_client, "/api/chat", {"message": "سلام"})
+    texts = [m["content"]
+             for m in auth_client.get("/api/chat-history").get_json()["history"]]
+    assert texts.index("BLUEPRINT-DONE") < texts.index("سلام")
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  The stop button
+# ═══════════════════════════════════════════════════════════════════════
+
+def test_stop_reaches_the_running_job(auth_client):
+    """
+    Regression: Session.stop and Job.request_stop existed and were checked
+    inside every stage, but no route could reach them -- a fifteen-minute
+    blueprint ran to the end no matter what the user did.
+    """
+    import threading
+    import time
+
+    from lazarus.modules import jobs
+
+    release = threading.Event()
+
+    def work(job):
+        job.plan(50)
+        job.at(2, "grinding")
+        release.wait(timeout=10)          # the safe point this job waits at
+        return {"status": "done", "files": [], "response": "finished"}
+
+    job = jobs.registry.start("blueprint", work, label="blueprint")
+    time.sleep(0.2)                       # let the worker reach its safe point
+
+    r = _post_json(auth_client, "/api/stop", {})
+    assert r.status_code == 200
+    assert r.get_json()["status"] == "working"   # stop was requested, not done
+
+    release.set()
+    for _ in range(300):
+        if jobs.registry.get(job.id).state != "running":
+            break
+        time.sleep(0.02)
+    assert jobs.registry.get(job.id).state == "stopped"
+
+
+def test_stop_with_nothing_running_says_so(auth_client):
+    """The button is safe to press twice; the answer is a message, not a 500."""
+    r = _post_json(auth_client, "/api/stop", {})
+    assert r.status_code == 200
+    assert r.get_json()["status"] != "error"
+
+
+def test_stop_requires_login(client):
+    assert client.post("/api/stop", json={}).status_code == 401

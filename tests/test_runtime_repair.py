@@ -1,0 +1,771 @@
+"""
+The runtime and repair layers, exercised without a network.
+
+Three claims are checked here, and each one is a bug the last real build
+shipped:
+
+  * a tree whose backend does not import must be reported as broken, not
+    published as a website;
+  * a failure that names a file must produce a rewrite of *that* file, driven
+    by the traceback rather than by an assertion list;
+  * the launcher must serve the API and the built frontend from one origin, so
+    the built site behaves the way the dev server did.
+
+`ask` is a stub throughout. Nothing here spends a call.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from lazarus.engine.editor import Editor
+from lazarus.modules import repair as repair_module
+from lazarus.modules import runtime, toolchain
+
+
+class FakeJob:
+    """Enough of a Job for the modules under test to log into."""
+
+    def __init__(self):
+        self.lines: list[str] = []
+        self.steps: list[str] = []
+        self.stopping = False
+
+    def log(self, line: str) -> None:
+        self.lines.append(line)
+
+    def step(self, line: str) -> None:
+        self.steps.append(line)
+
+    def plan(self, total: int) -> None:
+        pass
+
+
+class FakeProject:
+    def __init__(self, root: Path):
+        self.root = root
+        self.src = root / "src"
+        self.src.mkdir(parents=True, exist_ok=True)
+        engine = root / "engine"
+        engine.mkdir(parents=True, exist_ok=True)
+        self.program_path = engine / "program.json"
+
+
+def _write(src: Path, relative: str, text: str) -> Path:
+    path = src / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(text), encoding="utf-8")
+    return path
+
+
+def _minimal_backend(src: Path, *, broken: bool = False) -> None:
+    """
+    The smallest tree that stands in for a generated backend.
+
+    When `broken`, `routes/admin.py` is the exact shape the last build shipped:
+    a decorator using a blueprint that is never constructed. It parses, and it
+    raises on import.
+    """
+    _write(src, "backend/__init__.py", "")
+    _write(src, "backend/app.py", """
+        from flask import Flask
+
+        from .routes import register_blueprints
+
+
+        def create_app():
+            app = Flask(__name__)
+            register_blueprints(app)
+            return app
+    """)
+    _write(src, "backend/routes/__init__.py", """
+        from .admin import admin_bp
+
+
+        def register_blueprints(app):
+            app.register_blueprint(admin_bp)
+    """)
+    if broken:
+        _write(src, "backend/routes/admin.py", """
+            @admin_bp.route("/api/posts")
+            def posts():
+                return {"posts": []}
+        """)
+    else:
+        _write(src, "backend/routes/admin.py", """
+            from flask import Blueprint
+
+            admin_bp = Blueprint("admin", __name__)
+
+
+            @admin_bp.route("/api/posts")
+            def posts():
+                return {"posts": []}
+        """)
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  The import smoke test
+# ══════════════════════════════════════════════════════════════════════
+
+def test_import_check_passes_on_a_tree_that_imports(tmp_path):
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    pytest.importorskip("flask")
+
+    step = runtime.import_check(project.src)
+    assert step.ok, step.detail
+
+
+def test_import_check_catches_the_undefined_blueprint(tmp_path):
+    """The failure that shipped: valid Python, NameError on import."""
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src, broken=True)
+    pytest.importorskip("flask")
+
+    step = runtime.import_check(project.src)
+    assert not step.ok
+    assert "admin_bp" in step.detail
+    assert "NameError" in step.detail
+
+
+def test_import_check_reports_a_missing_module_by_name(tmp_path):
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    # The registry imports a name no file on disk has -- the `m_` bug.
+    _write(project.src, "backend/routes/__init__.py", """
+        from .m_admin import admin_bp
+
+
+        def register_blueprints(app):
+            app.register_blueprint(admin_bp)
+    """)
+    step = runtime.import_check(project.src)
+    assert not step.ok
+    assert "m_admin" in step.detail
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Blame: which file is a failure about
+# ══════════════════════════════════════════════════════════════════════
+
+def test_blame_picks_the_deepest_project_frame(tmp_path):
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src, broken=True)
+    fixer = repair_module.Repair(project, ask=lambda *a, **k: "",
+                                 editor=Editor(str(project.src)))
+
+    traceback = (
+        f'File "{project.src}/backend/app.py", line 3, in <module>\n'
+        f'File "{project.src}/backend/routes/__init__.py", line 1, in <module>\n'
+        f'File "{project.src}/backend/routes/admin.py", line 1, in <module>\n'
+        "NameError: name 'admin_bp' is not defined\n"
+    )
+    assert fixer._blame(traceback) == "backend/routes/admin.py"
+
+
+def test_blame_ignores_site_packages(tmp_path):
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src, broken=True)
+    fixer = repair_module.Repair(project, ask=lambda *a, **k: "",
+                                 editor=Editor(str(project.src)))
+
+    traceback = (
+        f'File "{project.src}/backend/routes/admin.py", line 1, in <module>\n'
+        'File "/usr/lib/python3/site-packages/flask/app.py", line 99, in run\n'
+        "NameError: name 'admin_bp' is not defined\n"
+    )
+    assert fixer._blame(traceback) == "backend/routes/admin.py"
+
+
+def test_blame_returns_nothing_for_a_failure_about_no_file(tmp_path):
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    fixer = repair_module.Repair(project, ask=lambda *a, **k: "",
+                                 editor=Editor(str(project.src)))
+    assert fixer._blame("ERROR: Could not find a version that satisfies "
+                        "the requirement flask==999") == ""
+
+
+def test_blame_never_targets_the_launcher(tmp_path):
+    """serve.py is written by Lazarus; a traceback must not get it rewritten."""
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    runtime.write_launcher(project.src)
+    fixer = repair_module.Repair(project, ask=lambda *a, **k: "",
+                                 editor=Editor(str(project.src)))
+
+    traceback = f'File "{project.src}/serve.py", line 5, in <module>\nBoom\n'
+    assert fixer._blame(traceback) == ""
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  The repair loop
+# ══════════════════════════════════════════════════════════════════════
+
+def test_repair_fixes_the_undefined_blueprint_and_the_check_then_passes(tmp_path):
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src, broken=True)
+
+    fixed_file = textwrap.dedent("""
+        from flask import Blueprint
+
+        admin_bp = Blueprint("admin", __name__)
+
+
+        @admin_bp.route("/api/posts")
+        def posts():
+            return {"posts": []}
+    """).strip() + "\n"
+
+    calls: list[str] = []
+
+    def ask(prompt, system=None, max_tokens=None):
+        calls.append(prompt)
+        return fixed_file
+
+    job = FakeJob()
+    fixer = repair_module.Repair(project, ask=ask, job=job,
+                                 editor=Editor(str(project.src)))
+    outcome = fixer.run(lambda: runtime.import_check(project.src))
+
+    assert outcome["ok"], outcome["reason"]
+    assert outcome["fixed"] == ["backend/routes/admin.py"]
+    assert outcome["rounds"] == 1
+    # The prompt carried the real error, not an assertion list.
+    assert "NameError" in calls[0]
+    # And it told the model what is actually next to the file.
+    assert "Files that actually exist" in calls[0]
+
+
+def test_repair_gives_up_rather_than_looping(tmp_path):
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src, broken=True)
+
+    # A model that keeps returning the same broken file.
+    def ask(prompt, system=None, max_tokens=None):
+        return '@admin_bp.route("/api/posts")\ndef posts():\n    return {}\n'
+
+    fixer = repair_module.Repair(project, ask=ask,
+                                 editor=Editor(str(project.src)))
+    outcome = fixer.run(lambda: runtime.import_check(project.src),
+                        rounds=repair_module.MAX_ROUNDS)
+
+    assert not outcome["ok"]
+    assert outcome["rounds"] <= repair_module.MAX_ROUNDS
+
+
+def test_repair_does_not_write_an_unparseable_reply(tmp_path):
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src, broken=True)
+    before = (project.src / "backend/routes/admin.py").read_text("utf-8")
+
+    fixer = repair_module.Repair(
+        project, ask=lambda *a, **k: "def broken(:\n", 
+        editor=Editor(str(project.src)))
+    outcome = fixer.run(lambda: runtime.import_check(project.src), rounds=1)
+
+    assert not outcome["ok"]
+    assert (project.src / "backend/routes/admin.py").read_text("utf-8") == before
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  The launcher
+# ══════════════════════════════════════════════════════════════════════
+
+def test_launcher_is_written_and_parses(tmp_path):
+    project = FakeProject(tmp_path)
+    path = runtime.write_launcher(project.src)
+    assert path.is_file()
+    compile(path.read_text("utf-8"), str(path), "exec")
+
+
+def test_launcher_serves_api_and_frontend_from_one_origin(tmp_path):
+    """
+    The point of the launcher: one process, one origin.
+
+    The built frontend has no dev server and therefore no proxy, so a page that
+    fetches /api must reach Flask on the origin it was served from.
+    """
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    dist = project.src / "frontend" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.html").write_text("<h1>home</h1>", encoding="utf-8")
+    runtime.write_launcher(project.src)
+
+    sys.path.insert(0, str(project.src))
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "generated_serve", project.src / runtime.SERVE_FILE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        app = module._load_app()
+        module._mount_frontend(app)
+        client = app.test_client()
+
+        assert client.get("/api/posts").status_code == 200
+        assert b"home" in client.get("/").data
+        # A client-side route is not a file, and must still get the shell.
+        assert b"home" in client.get("/posts/hello-world").data
+    finally:
+        sys.path.remove(str(project.src))
+        sys.modules.pop("backend", None)
+        sys.modules.pop("backend.app", None)
+        sys.modules.pop("backend.routes", None)
+        sys.modules.pop("backend.routes.admin", None)
+
+
+def test_free_port_returns_something_bindable():
+    import socket
+
+    port = runtime.free_port()
+    assert runtime.FIRST_PORT <= port <= runtime.LAST_PORT
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", port))  # would raise if it were taken
+
+
+def test_status_is_false_when_nothing_was_started(tmp_path):
+    project = FakeProject(tmp_path)
+    assert runtime.status(project.src)["running"] is False
+
+
+def test_status_forgets_a_dead_pid(tmp_path):
+    project = FakeProject(tmp_path)
+    (project.src / runtime.PIDFILE).write_text(
+        json.dumps({"pid": 999_999_999, "port": 5199}), encoding="utf-8")
+    assert runtime.status(project.src)["running"] is False
+    assert not (project.src / runtime.PIDFILE).exists()
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  The sequence
+# ══════════════════════════════════════════════════════════════════════
+
+def test_build_refuses_to_publish_a_tree_that_does_not_import(tmp_path,
+                                                              monkeypatch):
+    """
+    The claim that matters most: a broken tree is a failure, not a site.
+
+    Publishing it produced a page that rendered and answered no data, which is
+    the outcome this whole layer exists to prevent.
+    """
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src, broken=True)
+    output = tmp_path / "output"
+
+    published: list[str] = []
+    monkeypatch.setattr(toolchain, "install_backend",
+                        lambda src, job=None: toolchain.Step("pip", True))
+    monkeypatch.setattr(toolchain, "install_frontend",
+                        lambda src, job=None: toolchain.Step("npm install", True))
+    monkeypatch.setattr(toolchain, "build_frontend",
+                        lambda src, job=None: toolchain.Step("npm run build", True))
+    monkeypatch.setattr(toolchain, "publish",
+                        lambda src, out, job=None: published.append("yes")
+                        or toolchain.Step("publish", True))
+    monkeypatch.setattr(runtime, "start",
+                        lambda src, job=None, **kw: toolchain.Step("serve", True))
+
+    result = toolchain.build(project, output, repair=False)
+
+    assert not result["ok"]
+    assert result["failed"] == "import"
+    assert published == []          # nothing was published
+    assert result["url"] == ""      # and nothing claims to be live
+
+
+def test_build_repairs_then_publishes_and_serves(tmp_path, monkeypatch):
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src, broken=True)
+    output = tmp_path / "output"
+
+    fixed_file = textwrap.dedent("""
+        from flask import Blueprint
+
+        admin_bp = Blueprint("admin", __name__)
+
+
+        @admin_bp.route("/api/posts")
+        def posts():
+            return {"posts": []}
+    """).strip() + "\n"
+
+    monkeypatch.setattr(toolchain, "install_backend",
+                        lambda src, job=None: toolchain.Step("pip", True))
+    monkeypatch.setattr(toolchain, "install_frontend",
+                        lambda src, job=None: toolchain.Step("npm install", True))
+    monkeypatch.setattr(toolchain, "build_frontend",
+                        lambda src, job=None: toolchain.Step("npm run build", True))
+    monkeypatch.setattr(toolchain, "publish",
+                        lambda src, out, job=None: toolchain.Step("publish", True))
+    monkeypatch.setattr(
+        runtime, "start",
+        lambda src, job=None, **kw: toolchain.Step("serve", True,
+                                                  "http://localhost:5123/"))
+
+    result = toolchain.build(project, output,
+                             ask=lambda *a, **k: fixed_file)
+
+    assert result["ok"], result["reason"]
+    assert result["url"] == "http://localhost:5123/"
+    # build() records repair history per failing step ({"import": {...}}),
+    # which is what session.py reads; the import repair is the one that
+    # blamed and rewrote the decorator file.
+    import_outcome = result["repairs"].get("import") or {}
+    assert import_outcome.get("ok") is True
+    assert import_outcome.get("fixed") == ["backend/routes/admin.py"]
+
+
+# The corrected contents for the cascade test, keyed by the path the repair
+# prompt names. Each file is broken in a way that only surfaces after the file
+# before it imports cleanly, so the interpreter reveals them one at a time.
+_CASCADE_FIXES = {
+    "backend/service.py": textwrap.dedent("""
+        DB = []
+
+        POSTS = list(DB)
+
+
+        def load_posts():
+            return list(POSTS)
+    """).strip() + "\n",
+    "backend/routes/admin.py": textwrap.dedent("""
+        from flask import Blueprint
+
+        from ..service import load_posts
+
+        admin_bp = Blueprint("admin", __name__)
+
+
+        @admin_bp.route("/api/posts")
+        def posts():
+            return {"posts": load_posts()}
+    """).strip() + "\n",
+    "backend/routes/reports.py": textwrap.dedent("""
+        from flask import Blueprint
+
+        reports_bp = Blueprint("reports", __name__)
+
+
+        @reports_bp.route("/api/reports")
+        def reports():
+            return {"reports": []}
+    """).strip() + "\n",
+    "backend/app.py": textwrap.dedent("""
+        from flask import Flask
+
+        from .routes import register_blueprints
+
+        MAX_PAGE_SIZE = 20
+
+
+        def create_app():
+            app = Flask(__name__)
+            register_blueprints(app)
+            return app
+    """).strip() + "\n",
+}
+
+
+def _cascade_backend(src) -> None:
+    """Four files, each raising NameError on import, revealed one per pass."""
+    _write(src, "backend/__init__.py", "")
+    _write(src, "backend/app.py", """
+        from flask import Flask
+
+        from .routes import register_blueprints
+
+        DEFAULT_PAGE_SIZE = MAX_PAGE_SIZE
+
+
+        def create_app():
+            app = Flask(__name__)
+            register_blueprints(app)
+            return app
+    """)
+    _write(src, "backend/routes/__init__.py", """
+        from .admin import admin_bp
+        from .reports import reports_bp
+
+
+        def register_blueprints(app):
+            app.register_blueprint(admin_bp)
+            app.register_blueprint(reports_bp)
+    """)
+    _write(src, "backend/routes/admin.py", """
+        from ..service import load_posts
+
+        admin_bp = Blueprint("admin", __name__)
+
+
+        @admin_bp.route("/api/posts")
+        def posts():
+            return {"posts": load_posts()}
+    """)
+    _write(src, "backend/routes/reports.py", """
+        reports_bp = Blueprint("reports", __name__)
+
+
+        @reports_bp.route("/api/reports")
+        def reports():
+            return {"reports": []}
+    """)
+    _write(src, "backend/service.py", """
+        POSTS = list(DB)
+
+
+        def load_posts():
+            return list(POSTS)
+    """)
+
+
+def test_build_repairs_a_cascade_longer_than_one_pass(tmp_path, monkeypatch):
+    """
+    The failure that killed the last live build, at full scale.
+
+    One Repair.run is three rounds, and a NameError cascade surfaces one file
+    per round: fix the blueprint and the next import names the registry. Four
+    broken files therefore cannot converge inside a single pass -- the build
+    must keep repairing while each pass rewrites something and the call budget
+    lasts, instead of reporting a failure the user has to re-click four times.
+    """
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _cascade_backend(project.src)
+    output = tmp_path / "output"
+
+    calls: list[str] = []
+
+    def cascade_ask(prompt, system="", max_tokens=0, **_):
+        found = re.search(r"contents of `([^`]+)`", prompt)
+        assert found, f"repair prompt names no file: {prompt[:200]}"
+        calls.append(found.group(1))
+        return _CASCADE_FIXES[found.group(1)]
+
+    monkeypatch.setattr(toolchain, "install_backend",
+                        lambda src, job=None: toolchain.Step("pip", True))
+    monkeypatch.setattr(toolchain, "install_frontend",
+                        lambda src, job=None: toolchain.Step("npm install", True))
+    monkeypatch.setattr(toolchain, "build_frontend",
+                        lambda src, job=None: toolchain.Step("npm run build", True))
+    monkeypatch.setattr(toolchain, "publish",
+                        lambda src, out, job=None: toolchain.Step("publish", True))
+    monkeypatch.setattr(
+        runtime, "start",
+        lambda src, job=None, **kw: toolchain.Step("serve", True,
+                                                  "http://localhost:5124/"))
+
+    result = toolchain.build(project, output, ask=cascade_ask)
+
+    assert result["ok"], result["reason"]
+    import_outcome = result["repairs"].get("import") or {}
+    assert import_outcome.get("ok") is True
+    assert sorted(import_outcome.get("fixed") or []) == sorted(_CASCADE_FIXES)
+    # One call per file: the first pass spent its three rounds on service,
+    # admin and reports; only a second pass could reach app.py.
+    assert sorted(calls) == sorted(_CASCADE_FIXES)
+
+
+def test_repair_survives_an_api_outage(tmp_path):
+    """
+    An API outage mid-repair is not evidence that a file is unfixable.
+
+    ask_ai already retried with backoff underneath; when it still raises, the
+    rewrite must fail gracefully (a logged reason, not a crashed install job)
+    and the per-file retirement counter must stay at zero -- the attempts are
+    persisted, so an outage that counted as convergence evidence would retire
+    the file for every future install.
+    """
+    from lazarus.engine.lib import AIError
+
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src, broken=True)
+
+    def boom(*a, **k):
+        raise AIError("quota exhausted after retries")
+
+    fixer = repair_module.Repair(project, ask=boom, job=FakeJob())
+    outcome = fixer.run(
+        lambda: runtime.import_check(project.src, job=FakeJob()))
+
+    assert outcome["ok"] is False
+    assert outcome["fixed"] == []
+    assert fixer.attempts.get("backend/routes/admin.py", 0) == 0
+
+    # A later install, on a recovered API, can still rewrite the file.
+    fixed_file = textwrap.dedent("""
+        from flask import Blueprint
+
+        admin_bp = Blueprint("admin", __name__)
+
+
+        @admin_bp.route("/api/posts")
+        def posts():
+            return {"posts": []}
+    """).strip() + "\n"
+    recovered = repair_module.Repair(
+        project, ask=lambda *a, **k: fixed_file, job=FakeJob())
+    again = recovered.run(
+        lambda: runtime.import_check(project.src, job=FakeJob()))
+    assert again["ok"] is True
+    assert again["fixed"] == ["backend/routes/admin.py"]
+
+
+def test_build_still_stops_at_a_failed_install(tmp_path, monkeypatch):
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    output = tmp_path / "output"
+
+    monkeypatch.setattr(
+        toolchain, "install_backend",
+        lambda src, job=None: toolchain.Step("pip", False, "no such package"))
+    reached: list[str] = []
+    monkeypatch.setattr(toolchain, "install_frontend",
+                        lambda src, job=None: reached.append("npm")
+                        or toolchain.Step("npm install", True))
+
+    result = toolchain.build(project, output, repair=False)
+
+    assert not result["ok"]
+    assert result["failed"] == "pip"
+    assert reached == []  # nothing downstream ran
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  The todo ledger, which nothing used to read
+# ══════════════════════════════════════════════════════════════════════
+
+def _program_with_finding(where: str, *, severity: str = "critical") -> dict:
+    return {"todo": [{
+        "check": "contract_conformance",
+        "section": "backend",
+        "status": "open",
+        "findings": [{"severity": severity, "where": where,
+                      "what": "the endpoint ignores its declared auth level",
+                      "fix": "apply the decorator"}],
+    }]}
+
+
+def test_open_findings_are_sorted_worst_first():
+    program = {"todo": [
+        {"status": "open", "findings": [
+            {"severity": "warning", "where": "a", "what": "w"},
+            {"severity": "critical", "where": "b", "what": "c"},
+        ]},
+        {"status": "clear", "findings": [
+            {"severity": "critical", "where": "ignored", "what": "closed"}]},
+    ]}
+    found = repair_module._open_findings(program)
+    assert [row[0] for row in found] == ["critical", "warning"]
+    assert [row[1] for row in found] == ["b", "a"]
+
+
+def test_a_finding_is_acted_on_and_marked_addressed(tmp_path):
+    """The eight VERIFY calls stop being a no-op."""
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    program = _program_with_finding("backend/routes/admin.py")
+
+    fixed = ('from flask import Blueprint\n\n'
+             'admin_bp = Blueprint("admin", __name__)\n\n\n'
+             '@admin_bp.route("/api/posts")\n'
+             'def posts():\n    return {"posts": []}\n')
+    prompts: list[str] = []
+
+    def ask(prompt, system=None, max_tokens=None):
+        prompts.append(prompt)
+        return fixed
+
+    fixer = repair_module.Repair(project, ask=ask,
+                                 editor=Editor(str(project.src)))
+    outcome = fixer.from_todo(program)
+
+    assert outcome["fixed"] == ["backend/routes/admin.py"]
+    assert program["todo"][0]["status"] == "addressed"
+    # The audit's own words reached the model.
+    assert "declared auth level" in prompts[0]
+
+
+def test_a_finding_naming_a_class_is_matched_to_its_file(tmp_path):
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    _write(project.src, "backend/services/post_service.py", """
+        class PostService:
+            def list(self):
+                return []
+    """)
+    program = _program_with_finding("PostService")
+
+    fixer = repair_module.Repair(
+        project, ask=lambda *a, **k: "class PostService:\n    pass\n",
+        editor=Editor(str(project.src)))
+    outcome = fixer.from_todo(program)
+
+    assert outcome["fixed"] == ["backend/services/post_service.py"]
+
+
+def test_a_finding_about_nothing_on_disk_is_left_alone(tmp_path):
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    program = _program_with_finding("SomethingThatWasNeverWritten")
+
+    called: list[str] = []
+    fixer = repair_module.Repair(
+        project, ask=lambda *a, **k: called.append("asked") or "",
+        editor=Editor(str(project.src)))
+    outcome = fixer.from_todo(program)
+
+    assert outcome["fixed"] == []
+    assert outcome["skipped"] == 1
+    assert called == [], "a call was spent on a file that does not exist"
+    assert program["todo"][0]["status"] == "open", "the finding was lost"
+
+
+def test_a_todo_pass_is_bounded(tmp_path):
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    for index in range(8):
+        _write(project.src, f"backend/utils/helper{index}.py", "VALUE = 1\n")
+    program = {"todo": [{
+        "check": "c", "section": "backend", "status": "open",
+        "findings": [{"severity": "critical", "where": f"helper{i}",
+                      "what": "unused"} for i in range(8)],
+    }]}
+
+    fixer = repair_module.Repair(project, ask=lambda *a, **k: "VALUE = 2\n",
+                                 editor=Editor(str(project.src)))
+    outcome = fixer.from_todo(program, limit=3)
+
+    assert len(outcome["fixed"]) == 3
+    assert outcome["skipped"] == 5
+
+
+def test_low_severity_notes_are_not_acted_on(tmp_path):
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    program = _program_with_finding("backend/routes/admin.py", severity="note")
+
+    called: list[str] = []
+    fixer = repair_module.Repair(
+        project, ask=lambda *a, **k: called.append("asked") or "",
+        editor=Editor(str(project.src)))
+    outcome = fixer.from_todo(program)
+
+    assert outcome["considered"] == 0
+    assert called == []
