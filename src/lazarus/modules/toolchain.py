@@ -366,8 +366,23 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True
         imported = check()
         if not imported.ok and repair and fixer is not None:
             _step(job, "the backend does not import -- repairing")
-            repairs["import"] = fixer.run(check)
+            outcome = fixer.run(check)
             imported = check()
+            # One run() is three rounds, and a cascade of undefined names
+            # surfaces one file per round: fix the blueprint, and the next
+            # import reveals the registry. A single run() therefore could not
+            # converge on the failure class that motivated repair at all --
+            # the user would have to re-click install and hope. Keep going
+            # while each pass still rewrites at least one file and the call
+            # budget lasts; a pass that fixes nothing means the blame is not
+            # landing, and more passes will not change that.
+            while not imported.ok and fixer.calls_left > 0:
+                before = len(fixer.fixed)
+                outcome = fixer.run(check)
+                imported = check()
+                if len(fixer.fixed) == before:
+                    break
+            repairs["import"] = outcome
         record(imported)
 
         # The tree imports; now prove it answers. The generated project ships

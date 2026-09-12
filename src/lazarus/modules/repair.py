@@ -376,17 +376,30 @@ class Repair:
             if self.calls_left <= 0:
                 self._log("  repair budget spent; not spending another call")
                 return False
-            self.attempts[relative] = self.attempts.get(relative, 0) + 1
-            self._save_state()
             self.calls_left -= 1
             prompt = _FIX_PROMPT.format(
                 error=error[-3000:], path=relative, code=current[:12000],
                 context=self._context_for(error, relative))
-            reply = self.ask(
-                prompt,
-                system=("You repair one file in an existing project. You reply "
-                        "with the complete file and nothing else."),
-                max_tokens=min(8000, max(1500, len(current) // 2 + 1200)))
+            try:
+                reply = self.ask(
+                    prompt,
+                    system=("You repair one file in an existing project. You reply "
+                            "with the complete file and nothing else."),
+                    max_tokens=min(8000, max(1500, len(current) // 2 + 1200)))
+            except lib.AIError as exc:
+                # The API being down (quota, network, rate limit) is not
+                # evidence that this file is unfixable. The budget is spent --
+                # ask_ai already retried with backoff underneath -- but the
+                # per-file retirement counter must not move, or one outage
+                # would retire every file it touched, permanently (the state
+                # is persisted), and no later install could repair them.
+                self._log(f"  the repair call for {relative} failed: {exc}")
+                return False
+            # The retirement counter counts replies, not dials. A reply that
+            # came back and was rejected is convergence evidence; an API
+            # error is not.
+            self.attempts[relative] = self.attempts.get(relative, 0) + 1
+            self._save_state()
 
             fixed = extract_code(reply, relative)
             fatal, soft = check_file(instruction, fixed, relative)
