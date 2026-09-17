@@ -46,7 +46,7 @@
 
 ## فاز ۱ — فوریت‌های C1 (۶ کارت Issue — پیش از هر چیز)
 
-- [ ] **T1.1 — توقف واقعی در فازهای proposal و blueprint** `Issue #—`
+- [x] **T1.1 — توقف واقعی در فازهای proposal و blueprint** `Issue #7` — PR #29
   مدرک: `blueprint_engine.py:2032-2042` + `session.py:597-602` (zone-2 C1) • `session.py:841-847` + probe «فلگ ست شد، ۳۰/۳۰ واحد اجرا شد» (zone-3 C1) • `session.py:522-542,584-643` + `rg stopping` = ۰ در دو موتور (zone-4 C1) • ادعای متن: `chat.html:292,301-307` + `app.py:531-534`.
   شرح: پارامتر `should_stop` به `build_proposal` و `build_blueprint`/`_run_units`؛ چک پیش از submit هر unit و بین stageها؛ پاس‌دادن `job.stopping` از `_stage_reporter`؛ اصلاح ادعاهای متنی UI/docstring؛ تست: توقف وسط یک stage واقعی + resume بدون سوخت کال (checkpoint-per-unit موجود یعنی هیچ کاری نمی‌سوزد).
 
