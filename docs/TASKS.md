@@ -50,7 +50,7 @@
   مدرک: `blueprint_engine.py:2032-2042` + `session.py:597-602` (zone-2 C1) • `session.py:841-847` + probe «فلگ ست شد، ۳۰/۳۰ واحد اجرا شد» (zone-3 C1) • `session.py:522-542,584-643` + `rg stopping` = ۰ در دو موتور (zone-4 C1) • ادعای متن: `chat.html:292,301-307` + `app.py:531-534`.
   شرح: پارامتر `should_stop` به `build_proposal` و `build_blueprint`/`_run_units`؛ چک پیش از submit هر unit و بین stageها؛ پاس‌دادن `job.stopping` از `_stage_reporter`؛ اصلاح ادعاهای متنی UI/docstring؛ تست: توقف وسط یک stage واقعی + resume بدون سوخت کال (checkpoint-per-unit موجود یعنی هیچ کاری نمی‌سوزد).
 
-- [ ] **T1.2 — مرز اعتماد «محتوای تولیدی ↔ پنل ادمین» + بستن مسیر خروج کلید** `Issue #—`
+- [x] **T1.2 — مرز اعتماد «محتوای تولیدی ↔ پنل ادمین» + بستن مسیر خروج کلید** `Issue #8` (PR #25 — origin جدا + CSP سخت + https/allowlist؛ memo ج۱۶ داخل PR)
   مدرک: `app.py:381-395,801-818` سروِ output با کوک ادمین + زنجیرهٔ `base.html:6` → `POST /api/save-api` → `app.py:642-649` (zone-4 C1-1) • `app.py:620-649` ارسال کلید فعال به هر URL — اثبات اجرایی به `attacker.example` (zone-4-crosscheck C2).
   شرح: سروِ خروجی تولیدی از origin/port جدا (الگوی موجود `runtime.py` برای 5100+) یا حداقل کوک `Path=/admin` + CSP سخت‌تر برای output؛ در `/api/test-model` و `/api/fetch-models` الزام `scheme=https` + هشدار UI «کلید به این URL می‌رود» (+ allowlist اختیاری دامنه در config).
 
@@ -66,7 +66,7 @@
   مدرک: mutation-proven: حذف کامل `csrf_protect` (`app.py:276-297`) → هر ۴۵ تست وب سبز (zone-4-crosscheck C2) • شکاف‌های پوشش: ردّ CSRF، فلگ‌های کوکی، 429 چت، exfil، ۵ روت بی‌تست (zone-4 C2 + جدول سلامت tests).
   شرح: ۴ تست منفی — POST احرازشده بدون توکن→400، فلگ‌های کوکی، 429 یازدهمین پیام چت، «کلید فعال به URL بیرونی نمی‌رود»؛ + پوشش ۵ روت بی‌هیچ تست: `/api/save-depth` `/api/stats` `/api/fetch-models` `/api/remove-model` `/api/save-username`.
 
-- [ ] **T1.6 — صداقت UI باقی‌مانده (Active Model + اسلایدهای login)** `Issue #—`
+- [x] **T1.6 — صداقت UI باقی‌مانده (Active Model + اسلایدهای login)** `Issue #12` (PR #28 — کارت از config.api سمت سرور؛ اسلایدها: memo ج۲۱ روی Issue، منتظر تصمیم)
   مدرک: `api_settings.html:280,92-106` + `app.py:788-797` — کارت همیشه `models[0]` را نشان می‌دهد نه `config.api` (zone-4 C2 + zone-4-crosscheck C1) • `login.html:126-158` — «Zero-retention by design» خلاف `memory.py:44-55`، «Real-time billing» بدون هیچ billing در کد (zone-4-crosscheck C1).
   شرح: کارت Active Model از `config.api` سمت سرور رندر شود؛ اسلایدها حذف یا به ادعاهای قابل‌اثبات («self-hosted»، «کد تولیدی import-check می‌شود») تبدیل شوند (تصمیم متن: پیوست ج سؤال ۲۱).
 
@@ -113,7 +113,7 @@
   مدرک: `repair.py:351,137-163` attempts دائمی و persist، هیچ resetی در کد نیست (zone-3 C2) • `repair.py:29` docstring «دو شکست پیاپی» خلاف کد (zone-4 C2) • اقتصاد کل: ۱۵ کال/install، pip/npm هرکدام تا ۶ (zone-4-crosscheck C2).
   شرح: تصمیم محصول (پیوست ج سؤال ۱۳): TTL یا reset با build موفق/تغییر فایل یا دستور documented؛ docstring هم‌تراز شود؛ راه نجات `repair_state.json` مستند شود.
 
-- [ ] **T3.5 — بستهٔ اقتصاد toolchain/repair**
+- [x] **T3.5 — بستهٔ اقتصاد toolchain/repair** (#42)
   مدرک: عدم تقارن حلقهٔ repair برای tests — سقف واقعی ۳ فایل در برابر ~۱۵ import (`toolchain.py:393-399` vs `379-385`) (zone-4 C2) • برش ۱۲k فایل بزرگ در repair (`repair.py:381,388`) (zone-4 C2) • اجرای دوبارهٔ check بعد از repair موفق (`toolchain.py:345-351`) و `repair_state.json` با `write_text` غیراتمیک (`repair.py:157-163`) (zone-4-crosscheck C3).
   شرح: helper مشترک حلقهٔ progress-driven برای مرحلهٔ tests؛ رزرو بودجهٔ import در برابر pip/npm؛ فایل >۱۲k یا ردّ با پیام یا بازهٔ حول traceback؛ استفاده از آخرین outcome؛ نوشتن اتمیک state.
 
@@ -165,7 +165,7 @@
   مدرک: چهار مسیر استثنای خام — `app.py:517-519` (`❌ خطا: {e}` بدون errorhandler سراسری)، `jobs.py:224-231` → `app.py:587-589` (`❌ {job.error}`)، `app.py:611-612,657-658` (`str(e)` شبکه) (zone-3 C2 + zone-4 C3).
   شرح: `errorhandler(500)` + ترجمهٔ bounded کلاس‌های شناخته‌شده (AIError/ExecutionError/CompileError)؛ traceback فقط در job log.
 
-- [ ] **T5.5 — بهداشت state و حافظه**
+- [x] **T5.5 — بهداشت state و حافظه** (PR #30 — سقف TokenBucket، prune در finished()، ثبت id فقط با متن، قرارداد .broken برای Memory)
   مدرک: `TokenBucket._buckets` هرگز پاک نمی‌شود — اثبات ۳۰۰۰ IP→۳۰۰۰ ورودی (`app.py:157-175`) (zone-4 C2) • `jobs._prune` فقط در `start()` (`jobs.py:234-240`) • `_collect_finished` ثبت با رشتهٔ خالی → خط مکالمه گم (`app.py:195-207,340-353`) • `memory.py:27-30,44-61` JSON خراب → 500 ابدی (zone-4 C2/C3).
   شرح: الگوی `RECORDED_MAX`/OrderedDict برای باکت‌ها؛ prune در `finished()`؛ ثبت id فقط بعد از متن واقعی؛ قرارداد read_json/backup مثل config برای Memory.
 
@@ -209,7 +209,7 @@
   مدرک: کالبدشکافی ۸ بلوک با خط (zone-2 C2/MVP3) • جدول نام دقیق توابع هر ماژول (zone-2-crosscheck MVP3).
   شرح: `blueprint_store` (~۲۹۰L: مخزن checkpoint + Budget + پرس‌وجو) • `blueprint_units` (~۲۰۰L: `_run_units` + رسترها + دیوار quota) • `blueprint_stages` (~۱٬۰۵۰L: ۹ جفت build_X/_apply_X stateless) • `blueprint_validate` (~۳۸۰L: ۷ `_check_*` + validate + repair) • فاساد ~۳۰۰L با re-export تا `session.py:35` و `blueprint_runner.py:36` نشکنند. پیش‌نیاز: T2.1 (گارد)؛ هم‌زمان `SCRIPT_DIR` حذف و کامنت `:501` اصلاح (T6.1/T6.4).
 
-- [ ] **T7.2 — واژگان مشترک گیت‌ها (ریشه‌کن‌کردن واگرایی «نعم»)**
+- [x] **T7.2 — واژگان مشترک گیت‌ها (ریشه‌کن‌کردن واگرایی «نعم»)** (#44)
   مدرک: `session._YES` (۷۷ واژه) vs `proposal_runner._YES` (۳۹) با ۹+۱۳ واژهٔ یک‌طرفه؛ `_LADDER` کپی حرف‌به‌حرف (`session.py:53,98-104` vs `intake.py:535`) (zone-3 C3) • «نعم» C1 (zone-3-crosscheck).
   شرح: ماژول کوچک `gates_vocabulary` با `_YES/_NO/_BACK/_FILLER/canned`؛ import در session/intake/proposal_runner (یا حذف runner طبق T6.1)؛ T2.4 آن را قفل می‌کند.
 
@@ -245,7 +245,7 @@
   مدرک: لایهٔ reversibility صفر فراخوانندهٔ محصولی در حالی که journal+backup روی هر write پرداخت می‌شود (`editor.py:19-21,350-432,228-254`) (zone-3-crosscheck C2) • `_check_room` O(N²) تا MAX_FILES=2000 (`editor.py:285-286,200-209`) (zone-3 C3).
   شرح: یا مصرف واقعی (rollback تا `mark()` هنگام halted در Executor.run) یا حذف undo/rollback/mark/revert_to/delete و ماندن journal به‌عنوان ledger (پیوست ج سؤال ۲۶)؛ شمارندهٔ فایل کش شود.
 
-- [ ] **T7.11 — session و حلقهٔ محصول**
+- [x] **T7.11 — session و حلقهٔ محصول** (#47)
   مدرک: `_describe_proposal` کلید مرده `core_goal` می‌خواند و `one_liner/core_features`/گیت‌های ناموفق را نشان نمی‌دهد (`session.py:895-909` vs `proposal_engine.py:339-358`) (zone-3 C2 + zone-3-crosscheck C3) • شکست proposal بدون گره و resume-hint (`session.py:536-538` vs الگوی blueprint `:603-613`) (zone-3-crosscheck C2) • «نه» در گیت install → LIVE دوگانه (`session.py:489`) و پیام install_gate خلاف رفتار (`:249-251` vs `:488-490`) • notes بی‌سقف در description (`session.py:562-563`) • `load_proposal` روی JSON خراب بی‌صدا blank (`proposal_engine.py:82-91`) • double-fetch و `_CORRECTION` دوتر (`executor.py:424+429,522-529+536-546`) (zone-3 C3).
   شرح: خلاصهٔ پروپوزال = one_liner + ۴ feature + «X/58 پاس ناموفق گیت»؛ catch الگوی blueprint برای proposal؛ state سوم (ARCHIVED)؛ سقف notes؛ backup `.broken` مثل config؛ پاک‌سازی fetch.
 

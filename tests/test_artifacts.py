@@ -111,3 +111,22 @@ def _walk(root):
         for name in filenames:
             if not name.endswith((".pyc", ".pyo")):
                 yield os.path.join(dirpath, name)
+
+
+def test_a_corrupt_proposal_is_backed_up_not_silently_replaced(workspace):
+    """
+    The proposal holds answers, confirmed flags and a paid audit; loading a
+    corrupt one used to fall back to blank with no trace, and the next save
+    overwrote the document. Like `config.py`: keep the bytes readable beside
+    the file, then start from blank.
+    """
+    target = workspace / "p" / "proposal.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("{this is not json", encoding="utf-8")
+
+    data = proposal_engine.load_proposal(str(target))
+
+    assert data["schema_version"] == 2          # the blank fallback
+    backup = workspace / "p" / "proposal.json.broken"
+    assert backup.is_file()
+    assert backup.read_text("utf-8") == "{this is not json"

@@ -332,3 +332,45 @@ def test_a_program_with_no_instructions_is_refused(project, blueprint):
 def test_a_missing_program_is_named_in_the_error(project, blueprint):
     with pytest.raises(executor.ExecutionError, match="program"):
         executor.Executor(project, ask=StubModel({}), blueprint=blueprint)
+
+
+class _Recording(StubModel):
+    """A stub that keeps the prompts it was asked, for prompt-shape tests."""
+
+    def __init__(self, program, answers=None):
+        super().__init__(program, answers)
+        self.prompts: list[str] = []
+
+    def __call__(self, prompt, system="", max_tokens=0, **_):
+        self.prompts.append(prompt)
+        return super().__call__(prompt, system=system, max_tokens=max_tokens,
+                                **_)
+
+
+def test_a_retry_prompt_carries_one_correction_block(project, blueprint,
+                                                     program):
+    """
+    When an instruction already carried a gate note, the note's correction
+    went into the prompt and the retry appended a second one -- the model
+    read the same "read this before replying again" block twice.
+    """
+    target = "backend/app.py"
+    broken = "def create_app(:\n"
+    good = file_for(target, ["def create_app", "CORS", "register_blueprints"])
+
+    instruction = next(i for i in program["instructions"]
+                       if executor._target_of(i) == target)
+    instruction["note"] = ("imports a module or name this project does not "
+                           "have: admin_bp")
+
+    model = _Recording(program, {target: lambda n: broken if n == 1 else good})
+    ex = executor.Executor(project, ask=model, blueprint=blueprint,
+                           program=program)
+    ex.run()
+
+    correction = "read this before replying again"
+    counts = [p.count(correction) for p in model.prompts
+              if correction in p]
+    assert counts, "no correction block was ever sent"
+    assert all(c == 1 for c in counts), (
+        f"a prompt carried the correction block twice: {counts}")
