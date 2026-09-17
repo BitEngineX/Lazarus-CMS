@@ -262,14 +262,74 @@ def check_file(instruction: dict, code: str, target_file: str
     return fatal, soft
 
 
+def _module_level_binds(tree) -> set[str]:
+    """
+    Names bound at module scope, where import-time execution lives.
+
+    Imports, assignments, def/class and `global` all count -- but only at
+    module level: a name bound inside a function body does not exist at
+    import time, and trusting it let `@app.route` pass on a file whose
+    `app = Flask(...)` lived inside `create_app` -- the same NameError in a
+    new costume. Module-level `if/try/with` blocks do count (they run on
+    import), and a `global x` declared inside a function still binds `x` at
+    module scope, so those are collected from the function's body too.
+
+    A star-import can bind anything; the caller sees the `"*"` marker and
+    stays conservative.
+    """
+    bound: set[str] = set()
+
+    def visit(node) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                  ast.ClassDef, ast.Lambda)):
+                # Function/class bodies never execute at import -- except a
+                # `global` declaration, which names a module-scope binding.
+                for sub in ast.walk(child):
+                    if isinstance(sub, ast.Global):
+                        bound.update(sub.names)
+                continue
+            if isinstance(child, (ast.Import, ast.ImportFrom)):
+                for alias in child.names:
+                    if alias.name == "*":
+                        bound.add("*")
+                    else:
+                        bound.add(alias.asname or alias.name.split(".")[0])
+            elif isinstance(child, ast.Assign):
+                for target in child.targets:
+                    if isinstance(target, ast.Name):
+                        bound.add(target.id)
+                    elif isinstance(target, (ast.Tuple, ast.List)):
+                        for elt in ast.walk(target):
+                            if isinstance(elt, ast.Name):
+                                bound.add(elt.id)
+            elif isinstance(child, ast.AnnAssign) \
+                    and isinstance(child.target, ast.Name):
+                bound.add(child.target.id)
+            elif isinstance(child, ast.For) \
+                    and isinstance(child.target, ast.Name):
+                bound.add(child.target.id)
+            elif isinstance(child, ast.Global):
+                bound.update(child.names)
+            elif isinstance(child, ast.NamedExpr) \
+                    and isinstance(child.target, ast.Name):
+                bound.add(child.target.id)
+            visit(child)
+
+    visit(tree)
+    return bound
+
+
 def _undefined_decorators(ext: str, code: str) -> list[str]:
     """
-    Module-level decorator roots the file never binds.
+    Module-level decorator roots the file never binds at module level.
 
-    Only names used as `@root.attr(...)` or `@root(...)` on a top-level def are
-    considered, and a name counts as bound by any import, assignment, def,
-    class, or `global` in the file. Anything less conservative would start
-    rejecting real files over builtins and star-imports.
+    Only names used as `@root.attr(...)` or `@root(...)` on a top-level def
+    are considered, and a root counts as bound only by a module-scope import,
+    assignment, def, class, or `global` -- see `_module_level_binds`. Anything
+    less conservative would start rejecting real files over builtins and
+    star-imports; anything more (counting function-scope binds) is what let
+    the in-factory `app` decorate at module level and die on first import.
     """
     if ext not in (".py", ".pyi"):
         return []
@@ -278,19 +338,9 @@ def _undefined_decorators(ext: str, code: str) -> list[str]:
     except SyntaxError:
         return []
 
-    bound: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                if alias.name == "*":
-                    return []  # a star-import can bind anything; do not guess
-                bound.add(alias.asname or alias.name.split(".")[0])
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bound.add(node.name)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            bound.add(node.id)
-        elif isinstance(node, ast.Global):
-            bound.update(node.names)
+    bound = _module_level_binds(tree)
+    if "*" in bound:
+        return []  # a star-import can bind anything; do not guess
 
     missing: list[str] = []
     for node in tree.body:
@@ -625,6 +675,25 @@ class Executor:
         self._log(f"  = {check}: "
                   + (f"{len(findings)} finding(s)" if findings else "clean"))
 
+    def _project_pkg(self) -> str:
+        """
+        The generated project's Python package root, from the compiler's plan.
+
+        The most common first component among the `fs:` paths that end in
+        `.py` ("backend" in this profile). Deriving the root from each file's
+        own directory instead left every *root* file -- `app.py`, `wsgi.py`,
+        `serve.py` -- with an empty package, and an empty package matched
+        nothing, so a root file importing a module the project never wrote
+        skipped the absolute gate entirely.
+        """
+        counts: dict[str, int] = {}
+        for instruction in self.program.get("instructions") or []:
+            target = _target_of(instruction)
+            if target.endswith(".py") and "/" in target:
+                head = target.split("/", 1)[0]
+                counts[head] = counts.get(head, 0) + 1
+        return max(counts, key=counts.get) if counts else ""
+
     def _checkpoint(self, instruction: dict) -> str:
         """
         The barrier at the end of a section.
@@ -648,6 +717,7 @@ class Executor:
         # exist -- the `m_` bug class -- and, when the module exists, for
         # imported names it does not define. It costs nothing, and finding
         # it here beats finding it at pip install, sixty calls later.
+        pkg = self._project_pkg()
         for i in section_work:
             path = _target_of(i)
             if not path or not path.endswith(".py"):
@@ -655,9 +725,9 @@ class Executor:
             content = self.editor.read_or_none(path)
             if content is None:
                 continue
-            missing = _missing_local_imports(path, content, self.editor)
+            missing = _missing_local_imports(path, content, self.editor, pkg)
             missing_names = _missing_local_names(
-                path, content, self.editor)
+                path, content, self.editor, pkg)
             combine = missing + missing_names
             if combine:
                 # Increment attempts when flipping from DONE (new attempt),
@@ -763,9 +833,15 @@ _RELATIVE_IMPORT = re.compile(
     r"^\s*from\s+(\.+)([\w.]*)\s+import\s+(.+?)\s*$", re.MULTILINE)
 _ABSOLUTE_IMPORT = re.compile(
     r"^\s*from\s+([a-zA-Z_][\w.]*)\s+import\s+(.+?)\s*$", re.MULTILINE)
+# Plain `import x.y` -- the form the first gates never looked at, so
+# `import backend.services.ghost` sailed through every check to pip install.
+_PLAIN_IMPORT = re.compile(
+    r"^\s*import\s+([a-zA-Z_][\w.]*(?:\.\w+)+)\s*(?:as\s+\w+)?\s*$",
+    re.MULTILINE)
 
 
-def _missing_local_imports(relative: str, content: str, editor) -> list[str]:
+def _missing_local_imports(relative: str, content: str, editor,
+                          project_pkg: str) -> list[str]:
     """
     Local modules a file imports that no file on disk provides.
 
@@ -775,6 +851,12 @@ def _missing_local_imports(relative: str, content: str, editor) -> list[str]:
     after the file was written. Relative imports are local by definition, so
     each one can be checked against the tree for nothing, at the checkpoint
     where the section's files are all on disk.
+
+    `project_pkg` is the generated project's package root, derived from the
+    compiler's planned writes. Deriving it from the importing file's own
+    directory instead made every *root* file (no directory, no package)
+    skip the absolute gate entirely -- the same blind spot the plain-import
+    form had.
     """
     missing: list[str] = []
     package = os.path.dirname(relative)  # "" for a root file, POSIX form
@@ -800,13 +882,20 @@ def _missing_local_imports(relative: str, content: str, editor) -> list[str]:
                 missing.append(target)
     # Absolute imports of the project's own package: a route importing
     # `from backend.dto import X` when no `backend/dto/` exists is the same
-    # failure as the relative `m_` bug -- the model invented a module. The
-    # project package is the directory above this file's package.
-    project_pkg = os.path.dirname(package) if package else ""
+    # failure as the relative `m_` bug -- the model invented a module.
     for match in _ABSOLUTE_IMPORT.finditer(content):
         dotted = match.group(1)
-        if "." not in dotted or dotted.split(".", 1)[0] != project_pkg:
+        if dotted.split(".", 1)[0] != project_pkg:
             continue  # stdlib or third-party, or not this project's package
+        module = dotted.replace(".", "/")
+        if (not editor.exists(module + ".py")
+                and not editor.exists(module + "/__init__.py")):
+            missing.append(module)
+    # Plain `import x.y.z` lines: same gate, the form nobody scanned.
+    for match in _PLAIN_IMPORT.finditer(content):
+        dotted = match.group(1)
+        if dotted.split(".", 1)[0] != project_pkg:
+            continue
         module = dotted.replace(".", "/")
         if (not editor.exists(module + ".py")
                 and not editor.exists(module + "/__init__.py")):
@@ -835,19 +924,18 @@ def _defined_names(source: str) -> set[str]:
     return names
 
 
-def _module_target(module: str, relative: str) -> str | None:
+def _module_target(module: str, relative: str, project_pkg: str) -> str | None:
     """`backend.services.blog_query_service` + the importing file's path ->
     `backend/services/blog_query_service.py` (or .../__init__.py). Returns
     None when the module is not part of this project's package."""
-    package = os.path.dirname(relative)
-    project_pkg = os.path.dirname(package) if package else ""
     root = module.split(".", 1)[0]
-    if project_pkg and root != project_pkg:
+    if not project_pkg or root != project_pkg:
         return None  # stdlib or third-party
     return module.replace(".", "/")
 
 
-def _missing_local_names(relative: str, content: str, editor) -> list[str]:
+def _missing_local_names(relative: str, content: str, editor,
+                         project_pkg: str) -> list[str]:
     """
     Names a file imports from local modules that those modules do not define.
 
@@ -869,7 +957,7 @@ def _missing_local_names(relative: str, content: str, editor) -> list[str]:
         if node.level and not node.module:
             continue  # `from . import x` handled by the module gate
         module = node.module or ""
-        target = _module_target(module, relative)
+        target = _module_target(module, relative, project_pkg)
         if target is None:
             continue
         if not (editor.exists(target + ".py")
@@ -883,8 +971,16 @@ def _missing_local_names(relative: str, content: str, editor) -> list[str]:
         for alias in node.names:
             if alias.name == "*":
                 continue
-            if alias.name not in defined:
-                missing.append(f"{alias.name} (from {module})")
+            if alias.name in defined:
+                continue
+            # `from backend import services` binds the *submodule*, not a
+            # definition inside `__init__.py` -- accept it when that submodule
+            # exists on disk. Without this the gate failed code that worked.
+            sub = f"{target}/{alias.name}"
+            if (editor.exists(sub + ".py")
+                    or editor.exists(sub + "/__init__.py")):
+                continue
+            missing.append(f"{alias.name} (from {module})")
     return missing
 
 
