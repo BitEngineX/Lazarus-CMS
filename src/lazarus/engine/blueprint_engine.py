@@ -47,14 +47,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import paths
-from .lib import STATS, AIError, ask_json
-from .proposal_engine import (
-    _atomic_write,
-    _contains,
-    _PLACEHOLDERS,
-    iter_items,
-    normalize_text,
-)
+from .lib import (AIError, PLACEHOLDERS, STATS, ask_json, atomic_write,
+                   contains)
+from .proposal_engine import iter_items, normalize_text
 
 BLUEPRINT_PATH = paths.artifact("blueprint.json")
 BLANK_PATH = paths.template("blueprint_blank.json")
@@ -175,7 +170,7 @@ def load_blueprint(path: str = BLUEPRINT_PATH) -> dict:
 
 def save_blueprint(data: dict, path: str = BLUEPRINT_PATH) -> None:
     data["progress"]["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False))
+    atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def is_done(data: dict, unit: str) -> bool:
@@ -1777,7 +1772,7 @@ def _check_contracts(data: dict, issues: list) -> None:
             if len(description.strip()) < 20:
                 _issue(issues, unit, "empty_description",
                        f'{entry["id"]}.{name} has no real description')
-            hit = _contains(description, _PLACEHOLDERS)
+            hit = contains(description, PLACEHOLDERS)
             if hit:
                 _issue(issues, unit, "placeholder",
                        f'{entry["id"]}.{name} description says "{hit}" instead of deciding')

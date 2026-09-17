@@ -43,10 +43,9 @@ import json
 import re
 from pathlib import Path
 
-from ..engine.proposal_engine import _atomic_write  # see _save_state
-
 from ..engine import lib
 from ..engine.editor import EditorError
+from ..engine.profiles import PROTECTED_FILES
 
 # Rounds of (fix, re-check). Three is enough for a cascade -- one broken file
 # hiding a second -- and few enough that a build cannot spin here.
@@ -71,8 +70,6 @@ _SEVERITY_ORDER = ("critical", "blocker", "high", "error", "warning")
 # Files that must never be rewritten by a repair even if a traceback names
 # them: the launcher is written by Lazarus, and the frozen design tokens are
 # the whole mechanism protecting the look of the site.
-_PROTECTED = ("serve.py", "frontend/src/styles/tokens.css",
-              "frontend/src/ui/contract.md")
 
 # How much of a file fits in the fix prompt. Everything past this used to be
 # sliced off the END of the file silently -- the model saw a file with no
@@ -170,7 +167,7 @@ class Repair:
             # loader silently drops unreadable state, so a crash mid-write
             # would quietly erase every retirement counter. Same temp +
             # os.replace contract as every other state file.
-            _atomic_write(str(self._state_path), json.dumps({
+            lib.atomic_write(str(self._state_path), json.dumps({
                 "attempts": self.attempts, "fixed": sorted(self.fixed)}))
         except OSError:
             pass
@@ -365,7 +362,7 @@ class Repair:
         return text
 
     def _repairable(self, relative: str) -> bool:
-        if not relative or relative in _PROTECTED:
+        if not relative or relative in PROTECTED_FILES:
             return False
         if self.attempts.get(relative, 0) >= 2:
             # Twice on the same file with the same failure means the model is

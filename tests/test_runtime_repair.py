@@ -1128,7 +1128,8 @@ def test_repair_state_survives_a_crashed_write(tmp_path, monkeypatch):
     def explode(path, text):
         raise OSError("disk went away mid-write")
 
-    monkeypatch.setattr(repair_module, "_atomic_write", explode)
+    from lazarus.engine import lib as lazarus_lib
+    monkeypatch.setattr(lazarus_lib, "atomic_write", explode)
     fixer.attempts["backend/app.py"] = 2
     fixer._save_state()          # must neither raise nor touch the file
 

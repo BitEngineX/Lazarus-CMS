@@ -32,14 +32,11 @@ import sys
 import tempfile
 import time
 
-# The Windows console defaults to cp1252, which raises UnicodeEncodeError the
-# moment Persian or Arabic text is printed. Force UTF-8 so non-Latin proposals
-# can be displayed at all.
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-    except (AttributeError, OSError):
-        pass
+# The Windows console defaults to cp1252 and dies on Persian output; the
+# shared helper forces UTF-8 before anything prints.
+from . import lib
+
+lib.utf8_console()
 
 # Scratch space for the harness's artifacts. It used to live next to this
 # file -- inside the package -- so a run littered src/, and installed, wrote

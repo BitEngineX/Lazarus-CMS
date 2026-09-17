@@ -57,11 +57,11 @@ def artifact(*parts: str) -> str:
     """
     A path inside the workspace. The directory is *not* created here.
 
-    The engine's one writer, `proposal_engine._atomic_write` (which
-    `compiler_engine` and `blueprint_engine` import from there), already
-    creates its parent directory, so doing it here too would mean merely
-    importing the engine creates directories -- which would make
-    `set_workspace` in a test leave litter in the real workspace.
+    Both writers in the engine (`lib.atomic_write`) already create their
+    parent directory, so
+    doing it here too would mean merely importing the engine creates
+    directories -- which would make `set_workspace` in a test leave litter in
+    the real workspace.
 
     Note that modules bind their default paths from this at import time. That
     is fine for the defaults, which exist for the standalone CLI; a caller

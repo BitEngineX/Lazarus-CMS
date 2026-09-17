@@ -213,7 +213,7 @@
   مدرک: `session._YES` (۷۷ واژه) vs `proposal_runner._YES` (۳۹) با ۹+۱۳ واژهٔ یک‌طرفه؛ `_LADDER` کپی حرف‌به‌حرف (`session.py:53,98-104` vs `intake.py:535`) (zone-3 C3) • «نعم» C1 (zone-3-crosscheck).
   شرح: ماژول کوچک `gates_vocabulary` با `_YES/_NO/_BACK/_FILLER/canned`؛ import در session/intake/proposal_runner (یا حذف runner طبق T6.1)؛ T2.4 آن را قفل می‌کند.
 
-- [ ] **T7.3 — ابزارهای مشترک و پایان importهای خصوصی**
+- [x] **T7.3 — ابزارهای مشترک و پایان importهای خصوصی** `Issue #19` (PR #46)
   مدرک: `_atomic_write/_contains/_PLACEHOLDERS` خصوصی از proposal_engine در blueprint_engine (`:52-54`) و editor (`:38` وارونه) (zone-2 C3 + zone-3 C3) • literalهای `PROTECTED` (tokens/contract/serve.py) در سه ماژول (`flask_react_sqlite.py:79-80`، `repair.py:72-73`، `runtime.py:49`) (zone-4 افقی) • بلوک `reconfigure(utf-8)` ×۴ runner • `SECTIONS` هاردکد در `compiler_runner.py:69` (zone-1 C3).
   شرح: `_atomic_write` به core/lib؛ `PROTECTED_FILES` واحد؛ helper مشترک کنسول؛ `isa.SECTIONS` import شود.
 

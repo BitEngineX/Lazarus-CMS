@@ -35,7 +35,8 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import paths
-from .lib import AIError, ask_json
+from .lib import (AIError, PLACEHOLDERS, ask_json, atomic_write,
+                   contains)
 
 PROPOSAL_PATH = paths.artifact("proposal.json")
 BLANK_PATH = paths.template("proposal_blank.json")
@@ -55,23 +56,6 @@ MIN_ANSWER_CHARS = 60
 # ══════════════════════════════════════════════════════════════════════
 #  Storage
 # ══════════════════════════════════════════════════════════════════════
-
-
-def _atomic_write(path: str, text: str) -> None:
-    """
-    Write via a temp file + os.replace so an interrupt can never leave a
-    half-written JSON file behind. The original truncated the real file first.
-    """
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    handle, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
 
 
 def blank_proposal() -> dict:
@@ -147,7 +131,7 @@ def markdown_path_for(path: str) -> str:
 
 
 def save_proposal(data: dict, path: str = PROPOSAL_PATH, markdown: bool = True) -> None:
-    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False))
+    atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False))
     if markdown:
         try:
             render_markdown(data, markdown_path_for(path))
@@ -223,19 +207,6 @@ def _script_ratio(text: str) -> float:
 #  Stage 3 - local quality gates (deterministic, no API cost)
 # ══════════════════════════════════════════════════════════════════════
 
-# Phrases that mean "I did not actually answer".
-_PLACEHOLDERS = [
-    "not mentioned", "not specified", "no specific", "not provided",
-    "none provided", "unknown", "n/a", "tbd", "to be determined",
-    "to be decided", "not answered", "we need to understand",
-    "please provide", "please share", "please specify", "let me know",
-    "could you specify", "if you tell me", "depends on your",
-    "you should decide", "not applicable",
-    "مشخص نشده", "ذکر نشده", "نامشخص", "تعیین نشده", "اشاره نشده",
-    "لطفا مشخص کنید", "لطفاً مشخص کنید", "بستگی دارد به", "اطلاعات کافی",
-    "ارائه نشده", "بگویید تا",
-]
-
 # Questions where the proposal must commit to one option, not list several.
 _DECISION_REQUIRED = {"ts1", "ts2", "ts3", "ts4", "ts6", "ui2", "ui4", "dm1"}
 
@@ -260,14 +231,6 @@ _AUTH_WORDS = [
 ]
 
 
-def _contains(text: str, needles: list[str]) -> str | None:
-    low = text.lower()
-    for needle in needles:
-        if needle.lower() in low:
-            return needle
-    return None
-
-
 def gate_answer(section: str, item: dict, brief: dict) -> list[str]:
     """Return a list of concrete problems with one answer. Empty means clean."""
     answer = str(item.get("answer") or "").strip()
@@ -280,7 +243,7 @@ def gate_answer(section: str, item: dict, brief: dict) -> list[str]:
     if len(answer) < MIN_ANSWER_CHARS:
         issues.append(f"too short ({len(answer)} chars, need {MIN_ANSWER_CHARS}+)")
 
-    hit = _contains(answer, _PLACEHOLDERS)
+    hit = contains(answer, PLACEHOLDERS)
     if hit:
         issues.append(f"placeholder/non-answer phrase: '{hit}'")
 
@@ -304,19 +267,19 @@ def gate_answer(section: str, item: dict, brief: dict) -> list[str]:
 
     # Scope contradictions against the binding brief.
     if brief.get("has_payments") is False:
-        hit = _contains(answer, _PAYMENT_WORDS)
+        hit = contains(answer, _PAYMENT_WORDS)
         if hit:
             issues.append(
                 f"mentions payments ('{hit}') but the brief says this project has none"
             )
     if brief.get("has_payments") is True and qid == "con4":
-        hit = _contains(answer, _ECOMMERCE_OUT)
+        hit = contains(answer, _ECOMMERCE_OUT)
         if hit:
             issues.append(
                 f"declares e-commerce out of scope ('{hit}') but the brief includes payments"
             )
     if brief.get("has_user_accounts") is False and qid in ("sec1", "sec2"):
-        hit = _contains(answer, _AUTH_WORDS)
+        hit = contains(answer, _AUTH_WORDS)
         if hit and "admin" not in answer.lower() and "مدیر" not in answer:
             issues.append(
                 f"describes end-user accounts ('{hit}') but the brief has none"
@@ -466,7 +429,7 @@ Return ONLY this JSON object:
     if brief["has_payments"]:
         brief["explicitly_out_of_scope"] = [
             x for x in brief["explicitly_out_of_scope"]
-            if not _contains(str(x), _ECOMMERCE_OUT + ["e-commerce", "ecommerce", "payment"])
+            if not contains(str(x), _ECOMMERCE_OUT + ["e-commerce", "ecommerce", "payment"])
         ]
     return brief
 
@@ -1052,7 +1015,7 @@ Return ONLY:
         if merged.get("has_payments"):
             merged["explicitly_out_of_scope"] = [
                 x for x in merged.get("explicitly_out_of_scope", [])
-                if not _contains(str(x), _ECOMMERCE_OUT + ["e-commerce", "ecommerce", "payment"])
+                if not contains(str(x), _ECOMMERCE_OUT + ["e-commerce", "ecommerce", "payment"])
             ]
         data["project_brief"] = merged
         brief = merged
@@ -1175,5 +1138,5 @@ def render_markdown(data: dict, path: str = MARKDOWN_PATH) -> str:
                 out += [f"`{status}` - {detail}", ""]
 
     text = "\n".join(out)
-    _atomic_write(path, text)
+    atomic_write(path, text)
     return text
