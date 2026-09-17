@@ -384,7 +384,7 @@ def create_app():
         index_file = config.output_dir / "index.html"
         if index_file.is_file():
             return _serve(index_file)
-        return render_template("index.html", sites=[])
+        return render_template("index.html")
 
     @app.route("/preview/<path:filename>")
     def preview(filename):

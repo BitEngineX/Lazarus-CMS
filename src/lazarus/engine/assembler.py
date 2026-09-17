@@ -1,7 +1,8 @@
 """
 Lazarus Engine - the assembler: one instruction becomes one sendable prompt.
 
-The compiler produces 81 *instructions*. An instruction is a plan: a goal, a
+The compiler turns the finished design into *instructions*. An instruction is
+a plan: a goal, a
 list of addresses to read, a target file, a handful of constraints. It is not
 text, and an API cannot be sent a plan.
 
@@ -87,7 +88,7 @@ def _pointer(doc: object, pointer: str) -> object:
 
     A pointer that misses means the symbol table and the blueprint have drifted
     apart. That is worth reporting as a broken prompt, not worth crashing the
-    whole assembly of 81 others.
+    whole assembly of the others.
     """
     node = doc
     for raw in pointer.lstrip("/").split("/"):
@@ -1009,11 +1010,6 @@ def assemble(instruction: dict, blueprint: dict, program: dict, *,
         elif address.startswith("ram:"):
             context.append(once(_render_ram(address, blueprint, symbols,
                                             writers, profile, artifacts)))
-        elif address.startswith("fs:"):
-            produced = artifacts.get(address)
-            if produced:
-                context.append(once(_join([f"### {address[3:]}",
-                                           produced.rstrip()])))
 
     # A component's prop contract is nowhere in the blueprint: a screen names
     # the components it uses and stops. Every consumer's prompt is handed a

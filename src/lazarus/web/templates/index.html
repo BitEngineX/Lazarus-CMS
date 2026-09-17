@@ -2,13 +2,6 @@
 {% block title %}Lazarus{% endblock %}
 
 {% block content %}
-{% if sites %}
-<div style="padding:0;">
-    {% for site in sites %}
-    <iframe src="{{ url_for('preview', filename=site.file) }}" style="width:100%;height:calc(100vh - 56px);border:none;border-radius:12px;"></iframe>
-    {% endfor %}
-</div>
-{% else %}
 <style>
     .home-hero {
         display: flex; flex-direction: column;
@@ -245,5 +238,4 @@
     }
     type();
 </script>
-{% endif %}
 {% endblock %}

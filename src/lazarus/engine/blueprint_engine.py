@@ -56,7 +56,6 @@ from .proposal_engine import (
     normalize_text,
 )
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BLUEPRINT_PATH = paths.artifact("blueprint.json")
 BLANK_PATH = paths.template("blueprint_blank.json")
 
@@ -497,10 +496,13 @@ def _run_units(
     """
     Run a batch of independent work units.
 
-    `worker(payload)` runs in a thread and may raise AIError. `apply_result`
-    runs on the main thread only, which is why no lock is needed around `data`.
-    Every successful unit is checkpointed immediately, so an interrupt costs at
-    most one unit of work.
+    `worker(payload)` runs in a pool thread and may raise AIError.
+    `apply_result` runs on the caller's thread, and that single-writer
+    arrangement is what keeps `data` coherent without a lock: the pool
+    threads only read, and each unit reads slices disjoint from whatever is
+    being applied at that moment. It is not the GIL doing the protecting.
+    Every successful unit is checkpointed immediately, so an interrupt costs
+    at most one unit of work.
     """
     pending, exhausted = [], []
     for key, payload in units:

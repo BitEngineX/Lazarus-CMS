@@ -47,7 +47,6 @@ READY_SCORE = int(os.environ.get("LAZARUS_READY_SCORE", "55"))
 # Once the user has been this unhelpful, stop paying for model triage.
 _MODEL_PATIENCE = 2
 
-USEFUL_KINDS = ("project", "partial")
 USELESS_KINDS = ("empty", "greeting", "smalltalk", "about", "nonsense", "filler")
 
 

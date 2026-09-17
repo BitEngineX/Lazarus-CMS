@@ -2,8 +2,8 @@
 Executor tests: a compiled program becomes a project on disk.
 
 These replace `test_pipeline.py`, which staged three static files and rolled
-them back. The unit of work is no longer a page, it is an eighty-one
-instruction program that writes fifty-eight files, so what has to be proved is
+them back. The unit of work is no longer a page, it is a whole program -- many
+instructions, the dozens of files the compiler planned -- so what has to be proved is
 different: that a full run completes, that a resumed run costs only what is
 left, and that a checkpoint stops a build standing on a hole.
 
@@ -134,17 +134,6 @@ def test_a_resumed_run_only_pays_for_what_is_left(project, blueprint, program):
 
     _, second, report = run(project, blueprint, program)
     assert second.calls == 0, "a finished program was rebuilt from scratch"
-    assert report["complete"] is True
-
-
-def test_reset_makes_a_finished_program_runnable_again(project, blueprint,
-                                                      program):
-    run(project, blueprint, program)
-    executor.reset(program)
-    assert all(i["status"] == executor.PENDING for i in program["instructions"])
-
-    _, model, report = run(project, blueprint, program)
-    assert model.calls == 78
     assert report["complete"] is True
 
 

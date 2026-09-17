@@ -1,7 +1,7 @@
 """
 Background jobs, so a build does not happen inside a request.
 
-A full build is seventy-five model calls. Nothing survives being done inside
+A full build is many model calls. Nothing survives being done inside
 `POST /api/chat`: the browser gives up, and any proxy in front of the app gives
 up sooner. So the request starts a thread and returns a job id, and the chat
 page polls `GET /api/build/<job>` until the job reports it is finished.
@@ -127,10 +127,6 @@ class Job:
                 "log": list(self._log),
                 "elapsed": round((self.finished or time.time()) - self.started, 1),
             }
-
-    def tail(self, count: int = 12) -> list[str]:
-        with self._lock:
-            return list(self._log[-count:])
 
     # ===== lifecycle =====
 
