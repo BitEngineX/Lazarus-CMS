@@ -96,20 +96,11 @@ def _satisfied(token: str, intent: str, key: str) -> bool:
     return False
 
 
-# The promises that are broken on main today. Every entry must stay true
-# (the word really is still misunderstood) and must disappear with the fix
-# that repairs it -- T7.2 deletes these lines in the same PR as the shared
-# vocabulary module.
-KNOWN_BROKEN = {
-    # The C1: the Arabic confirm word exists in proposal_runner._YES but not
-    # in session._YES, so the web gate burned a paid apply_change on it.
-    ("Arabic", "review1", "نعم", "confirm"),
-    ("Arabic", "review2", "نعم", "confirm"),
-    # The web gates have no exit word at all; the CLI does.
-    ("Persian", "review2", "خروج", "leave"),
-    ("English", "review2", "exit", "leave"),
-    ("Arabic", "review2", "خروج", "leave"),
-}
+# The ledger was emptied by T7.2 (the shared `gates_vocabulary` module):
+# every word the canned prompts teach is now a verdict in both stacks. The
+# mechanism stays -- a new broken instruction must be added here with a
+# reason, and a repair must delete its entry in the same PR.
+KNOWN_BROKEN: set[tuple] = set()
 
 
 def _all_instructions():
