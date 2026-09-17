@@ -66,7 +66,7 @@
   مدرک: mutation-proven: حذف کامل `csrf_protect` (`app.py:276-297`) → هر ۴۵ تست وب سبز (zone-4-crosscheck C2) • شکاف‌های پوشش: ردّ CSRF، فلگ‌های کوکی، 429 چت، exfil، ۵ روت بی‌تست (zone-4 C2 + جدول سلامت tests).
   شرح: ۴ تست منفی — POST احرازشده بدون توکن→400، فلگ‌های کوکی، 429 یازدهمین پیام چت، «کلید فعال به URL بیرونی نمی‌رود»؛ + پوشش ۵ روت بی‌هیچ تست: `/api/save-depth` `/api/stats` `/api/fetch-models` `/api/remove-model` `/api/save-username`.
 
-- [ ] **T1.6 — صداقت UI باقی‌مانده (Active Model + اسلایدهای login)** `Issue #—`
+- [x] **T1.6 — صداقت UI باقی‌مانده (Active Model + اسلایدهای login)** `Issue #12` (PR #28 — کارت از config.api سمت سرور؛ اسلایدها: memo ج۲۱ روی Issue، منتظر تصمیم)
   مدرک: `api_settings.html:280,92-106` + `app.py:788-797` — کارت همیشه `models[0]` را نشان می‌دهد نه `config.api` (zone-4 C2 + zone-4-crosscheck C1) • `login.html:126-158` — «Zero-retention by design» خلاف `memory.py:44-55`، «Real-time billing» بدون هیچ billing در کد (zone-4-crosscheck C1).
   شرح: کارت Active Model از `config.api` سمت سرور رندر شود؛ اسلایدها حذف یا به ادعاهای قابل‌اثبات («self-hosted»، «کد تولیدی import-check می‌شود») تبدیل شوند (تصمیم متن: پیوست ج سؤال ۲۱).
 

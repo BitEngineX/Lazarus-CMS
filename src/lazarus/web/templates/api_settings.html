@@ -97,11 +97,19 @@
             <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg> Active Model</h3>
             <div id="activeModelInfo" style="padding:1rem;background:var(--surface-2);border-radius:10px;border:1px solid var(--border);">
                 <div style="font-size:0.75rem;color:var(--text-subtle);margin-bottom:4px;">CURRENT MODEL</div>
-                <div id="activeModelName" style="font-size:1rem;font-weight:600;font-family:'JetBrains Mono',monospace;">Loading...</div>
+                {# Rendered server-side from config.api (T1.6): the card used to
+                   show models[0] from /api/models-list, i.e. the first SAVED
+                   entry, not the provider the chat actually spends. #}
+                {% if config.api and config.api.model %}
+                <div id="activeModelName" style="font-size:1rem;font-weight:600;font-family:'JetBrains Mono',monospace;">{{ config.api.model }}</div>
+                <div id="activeModelUrl" style="font-size:0.75rem;color:var(--text-subtle);margin-top:4px;font-family:'JetBrains Mono',monospace;">{{ config.api.url }}</div>
+                {% else %}
+                <div id="activeModelName" style="font-size:1rem;font-weight:600;font-family:'JetBrains Mono',monospace;">No model configured</div>
                 <div id="activeModelUrl" style="font-size:0.75rem;color:var(--text-subtle);margin-top:4px;font-family:'JetBrains Mono',monospace;"></div>
+                {% endif %}
             </div>
             <div style="margin-top:12px;">
-                <button class="btn btn-secondary" onclick="loadActiveModel()" style="width:100%;">
+                <button class="btn btn-secondary" onclick="location.reload()" style="width:100%;">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                     Refresh
                 </button>
@@ -278,12 +286,11 @@ function useSaved(i){
     fetch('/api/save-api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model_index:i})}).then(r=>r.json()).then(d=>{
         el.className=d.ok?'model-result success':'model-result error';
         el.textContent=d.ok?'Activated: '+m.name:d.error;
-        loadActiveModel();
+        location.reload();  // the card is server-rendered from config.api
     });
 }
 function removeSaved(i){fetch('/api/remove-model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({index:i})}).then(r=>r.json()).then(()=>loadSaved());}
-function loadActiveModel(){fetch('/api/models-list').then(r=>r.json()).then(d=>{const m=d.models||[];if(m.length>0){document.getElementById('activeModelName').textContent=m[0].name;document.getElementById('activeModelUrl').textContent=m[0].url;}else{document.getElementById('activeModelName').textContent='No model configured';document.getElementById('activeModelUrl').textContent='';}});}
 
-loadSaved();loadActiveModel();
+loadSaved();
 </script>
 {% endblock %}

@@ -242,6 +242,36 @@ def test_models_list_never_ships_keys(auth_client, app_ctx):
     assert "key" not in data["models"][0]
 
 
+# ===== T1.6: the Active Model card tells the truth =====
+
+def test_active_model_card_shows_the_active_provider(auth_client, app_ctx):
+    """
+    The card used to show models[0] -- the first SAVED entry -- instead of
+    config.api, so the page named a provider the chat never spends (zone-4
+    crosscheck C1). Now it is rendered server-side from config.api.
+    """
+    _, cfg, _ = app_ctx
+    cfg.add_model("first-saved", "https://first.example/v1", "sk-1")
+    cfg.data["api"]["url"] = "https://active.example/v1"
+    cfg.data["api"]["model"] = "active-model-id"
+    cfg.save()
+    page = auth_client.get("/admin/settings/api").get_data(as_text=True)
+    card = page.split("CURRENT MODEL", 1)[1].split("Saved Models", 1)[0]
+    assert "active-model-id" in card
+    assert "https://active.example/v1" in card
+    assert "first-saved" not in card
+    assert "Loading..." not in page
+
+
+def test_active_model_card_without_a_configured_model(auth_client, app_ctx):
+    _, cfg, _ = app_ctx
+    cfg.data["api"]["model"] = ""
+    cfg.save()
+    page = auth_client.get("/admin/settings/api").get_data(as_text=True)
+    assert "No model configured" in page
+    assert "Loading..." not in page
+
+
 def test_use_saved_model_activates_its_own_key(auth_client, app_ctx):
     """
     Regression: the page could not send a key (models-list is redacted), so
