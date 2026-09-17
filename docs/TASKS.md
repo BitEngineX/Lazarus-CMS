@@ -5,6 +5,8 @@
 
 **آمار:** ۵۴ تسک در ۹ فاز • پوشش‌دهندهٔ ~۱۱۵ یافتهٔ خام هر ۷ گزارش (نگاشت یک‌به‌یک در پیوست الف) • ۶ کارت C1 در GitHub Issues
 
+**کارت‌های GitHub Issues:** TRACKER → [#6](https://github.com/MohannaFateh/Lazarus-CMS/issues/6) • فاز ۰ → [#13](https://github.com/MohannaFateh/Lazarus-CMS/issues/13) • فاز ۱ (C1): T1.1→[#7](https://github.com/MohannaFateh/Lazarus-CMS/issues/7)، T1.2→[#8](https://github.com/MohannaFateh/Lazarus-CMS/issues/8)، T1.3→[#9](https://github.com/MohannaFateh/Lazarus-CMS/issues/9)، T1.4→[#10](https://github.com/MohannaFateh/Lazarus-CMS/issues/10)، T1.5→[#11](https://github.com/MohannaFateh/Lazarus-CMS/issues/11)، T1.6→[#12](https://github.com/MohannaFateh/Lazarus-CMS/issues/12) • فاز ۲→[#14](https://github.com/MohannaFateh/Lazarus-CMS/issues/14) • فاز ۳→[#15](https://github.com/MohannaFateh/Lazarus-CMS/issues/15) • فاز ۴→[#16](https://github.com/MohannaFateh/Lazarus-CMS/issues/16) • فاز ۵→[#17](https://github.com/MohannaFateh/Lazarus-CMS/issues/17) • فاز ۶→[#18](https://github.com/MohannaFateh/Lazarus-CMS/issues/18) • فاز ۷→[#19](https://github.com/MohannaFateh/Lazarus-CMS/issues/19) • فاز ۸→[#20](https://github.com/MohannaFateh/Lazarus-CMS/issues/20)
+
 ---
 
 ## فاز ۰ — هم‌آوری تیم و تصمیم‌ها (قبل از هر PR کد)
