@@ -28,7 +28,7 @@ def main():
     args = parser.parse_args()
 
     from .core.config import Config
-    from .web.app import create_app
+    from .web.app import create_app, start_output_app
 
     config = Config()
     is_first = config.data.get("is_first_run", False)
@@ -36,6 +36,11 @@ def main():
     config.save()
 
     app = create_app()
+    # Generated content gets its own origin (T1.2): the admin app never
+    # serves output files, so a model-written page cannot reach the admin
+    # API same-origin. The URL lands in app.config for the templates.
+    output_url = start_output_app(config, host=args.host)
+    app.config["OUTPUT_URL"] = output_url
 
     print()
     print("╔═══════════════════════════════════════╗")
@@ -57,6 +62,11 @@ def main():
     shown_host = "localhost" if args.host in ("127.0.0.1", "0.0.0.0") else args.host
     print(f"  🌐 Site:       http://{shown_host}:{args.port}")
     print(f"  ⚙️  Admin:      http://{shown_host}:{args.port}/admin")
+    if output_url:
+        print(f"  🖼  Output:     {output_url}")
+    else:
+        print("  🖼  Output:     not running — no free port in "
+              f"{5200}-{5299}; built sites are unreachable")
     if not is_first:
         print(f"  👤 Username:   {config.data['username']}")
         print("  🔑 Password:   (hashed — use the one you set)")
