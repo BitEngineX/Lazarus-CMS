@@ -368,6 +368,44 @@ def test_root_serves_generated_site(client):
 
 
 # ═══════════════════════════════════════════════════════════════════════
+#  State hygiene (T5.5): bounded buckets, honest sweeps
+# ═══════════════════════════════════════════════════════════════════════
+
+def test_token_bucket_is_bounded():
+    """3000 probed IPs used to mean 3000 live buckets that were never freed."""
+    from lazarus.web.app import TokenBucket
+
+    bucket = TokenBucket(rate=1000.0, capacity=10, maxlen=100)
+    for i in range(150):
+        bucket.allow(f"ip-{i}")
+    assert len(bucket._buckets) <= 100
+    assert bucket.allow("ip-0") is True   # still works: a seen key refills
+
+
+def test_finished_job_pool_is_pruned():
+    """_prune ran only in start(); an idle process never shrank its pool."""
+    import time
+
+    from lazarus.modules import jobs as jobs_mod
+
+    registry = jobs_mod.Registry()
+    for i in range(jobs_mod._KEEP_FINISHED + 4):
+        registry.start(f"kind-{i}", lambda job: "ok")
+        while registry.active() is not None:
+            time.sleep(0.01)
+    assert len(registry.finished()) <= jobs_mod._KEEP_FINISHED
+
+
+def test_sweep_records_no_empty_lines(auth_client):
+    """A reply-less job must not become an empty line in the transcript."""
+    _finish("blueprint", {"status": "done", "files": [], "response": ""})
+    auth_client.get("/api/chat-history")
+    history = auth_client.get("/api/chat-history").get_json()["history"]
+    assert not any(m["role"] == "assistant" and m["content"] == ""
+                   for m in history)
+
+
+# ═══════════════════════════════════════════════════════════════════════
 #  The stage indicator, and replies that finish while nobody is looking
 # ═══════════════════════════════════════════════════════════════════════
 

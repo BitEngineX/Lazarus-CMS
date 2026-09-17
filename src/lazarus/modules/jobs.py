@@ -180,8 +180,13 @@ class Registry:
         tab, a dropped connection -- left the reply unrecorded and the chat
         history missing a line that a stage really did produce. This lets a
         route sweep up those replies afterwards.
+
+        Sweeping is also the one moment pruning has to happen: `start()` alone
+        never runs when the process sits idle, so without a prune here the
+        finished pool only ever grew in a long-lived process.
         """
         with self._lock:
+            self._prune()
             return [self._jobs[jid] for jid in self._order
                     if self._jobs[jid].state != RUNNING]
 
