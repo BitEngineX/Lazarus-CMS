@@ -44,12 +44,13 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import paths
 from .lib import (AIError, PLACEHOLDERS, STATS, ask_json, atomic_write,
                    contains)
-from .proposal_engine import iter_items, normalize_text
+from .proposal_engine import _Stopped, iter_items, normalize_text
 
 BLUEPRINT_PATH = paths.artifact("blueprint.json")
 BLANK_PATH = paths.template("blueprint_blank.json")
@@ -510,6 +511,7 @@ def _run_units(
     progress=None,
     label: str = "",
     retry_failed: bool = False,
+    should_stop: Callable[[], bool] | None = None,
 ) -> int:
     """
     Run a batch of independent work units.
@@ -521,6 +523,12 @@ def _run_units(
     being applied at that moment. It is not the GIL doing the protecting.
     Every successful unit is checkpointed immediately, so an interrupt costs
     at most one unit of work.
+
+`should_stop`, when given, is polled before each unit is submitted. A stop
+request keeps every unit that already finished -- each one is checkpointed
+-- and never submits another call: units still queued, submitted but not
+yet started, are cancelled, so a stop lands within one wave of workers.
+The caller resumes by running the same stage again.
     """
     pending, exhausted = [], []
     for key, payload in units:
@@ -547,19 +555,51 @@ def _run_units(
         # completion loop refunds the charge taken at submit.
         if budget.walled:
             raise BudgetSkipped("skipped: the API is rate limiting")
+        # The pool can start a queued unit between a stop request and the
+        # cancel sweep; this check is what makes the stop airtight rather
+        # than probabilistic. The charge is returned by the completion loop.
+        if stopped():
+            raise _Stopped()
         return worker(payload)
+
+    def stopped() -> bool:
+        return bool(should_stop and should_stop())
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         futures = {}
         for key, payload in pending:
+            if stopped():
+                break
             if not budget.take():
                 break
             futures[pool.submit(guarded, payload)] = (key, payload)
 
+        if stopped():
+            # Units charged at submit but not yet started would burn calls
+            # for a run the user has already abandoned: cancel them and give
+            # their charges back.
+            for future in futures:
+                if future.cancel():
+                    budget.refund()
+
         for future in as_completed(futures):
+            if future.cancelled():
+                continue
+            if stopped():
+                # A stop that arrived while calls were in flight keeps every
+                # unit already finished and cancels the ones still queued.
+                for f in futures:
+                    if f.cancel():
+                        budget.refund()
             key, payload = futures[future]
             try:
                 result = future.result()
+            except _Stopped:
+                # The guard refused real work after a stop; nothing was
+                # called and this unit is neither done nor failed -- a rerun
+                # picks it up exactly as if it were new.
+                budget.refund()
+                continue
             except BudgetSkipped:
                 # Skipped before any call was made: the submit-time charge
                 # comes back off the bill, the attempt counter stays at zero
@@ -613,6 +653,10 @@ def _run_units(
         # run knows which units are hopeless rather than retrying them blindly.
         data["progress"]["calls_used"] = budget.total
         save_blueprint(data, path)
+
+    if stopped() and progress:
+        progress(f"      stopped by request - {done}/{len(pending)} done, "
+                 f"rerun to finish the rest")
 
     if progress and label:
         progress(f"      {label}: {done}/{len(pending)}")
@@ -1980,7 +2024,8 @@ def _apply_rebuild(data: dict, unit: str, result) -> None:
         data["ui"] = result
 
 
-def repair(data: dict, budget: Budget, path: str, progress=None) -> int:
+def repair(data: dict, budget: Budget, path: str, progress=None,
+           should_stop: Callable[[], bool] | None = None) -> int:
     """Rewrite only the units validation flagged, telling each one exactly why."""
     issues = errors_of(data.get("validation") or {})
     if not issues:
@@ -2012,7 +2057,7 @@ def repair(data: dict, budget: Budget, path: str, progress=None) -> int:
 
     units = [(unit, (unit, notes)) for unit, notes in repairable]
     return _run_units(data, units, worker, apply_result, budget, path, progress,
-                      "repaired", retry_failed=True)
+                      "repaired", retry_failed=True, should_stop=should_stop)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -2078,12 +2123,18 @@ def build_blueprint(
     max_calls: int | None = None,
     only: str | None = None,
     progress=None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict:
     """
     Turn an approved proposal into a design model.
 
     Resumable by default: every unit already in `progress.completed` is skipped,
     so re-running after a quota failure costs only the work that is left.
+
+    `should_stop`, when given, is polled between stages, before each unit is
+    submitted and between repair rounds. A stop request returns the design as
+    it stands -- every finished unit is already checkpointed -- with whatever
+    units remain marked partial, so a rerun resumes instead of starting over.
     """
     def say(message: str):
         if progress:
@@ -2116,7 +2167,14 @@ def build_blueprint(
     def wanted(stage: str) -> bool:
         return only is None or only == stage
 
+    def stopped() -> bool:
+        return bool(should_stop and should_stop())
+
     def halted() -> bool:
+        if stopped():
+            say(f"\n  Stopped by request. {remaining_units(data)} unit(s) left "
+                f"- rerun to continue; nothing built so far is lost.")
+            return True
         if budget.walled:
             say(f"\n  The API is refusing every call. Stopped with "
                 f"{remaining_units(data)} units left - rerun when the quota "
@@ -2129,7 +2187,8 @@ def build_blueprint(
         return False
 
     # ── Stage 1: design context ───────────────────────────────────────
-    if wanted("context") and not is_done(data, "context"):
+    if wanted("context") and not is_done(data, "context") \
+            and not stopped():
         # The same gate `_run_units` applies to every batch stage: a unit that
         # has failed MAX_UNIT_ATTEMPTS times is a prompt the model cannot
         # answer, and retrying it on every resume burns calls without
@@ -2158,6 +2217,8 @@ def build_blueprint(
                 raise
 
     if not data.get("design_context"):
+        if stopped():
+            return data
         if only in (None, "context"):
             if budget.exhausted:
                 # The context was never built because the cap was reached
@@ -2170,7 +2231,8 @@ def build_blueprint(
         return data
 
     # ── Stage 2: architecture ─────────────────────────────────────────
-    if wanted("architecture") and not is_done(data, "architecture"):
+    if wanted("architecture") and not is_done(data, "architecture") \
+            and not stopped():
         # Same gate as stage 1: a hopeless architecture prompt must not be
         # re-bought on every resume.
         if attempts_on(data, "architecture") >= MAX_UNIT_ATTEMPTS:
@@ -2305,8 +2367,10 @@ def build_blueprint(
         for round_number in range(1, MAX_REPAIR_ROUNDS + 1):
             if not errors_of(result) or budget.exhausted or budget.walled:
                 break
+            if stopped():
+                break
             say(f"          repair round {round_number}...")
-            if repair(data, budget, path, say) == 0:
+            if repair(data, budget, path, say, should_stop) == 0:
                 break
             result = validate(data)
             save_blueprint(data, path)

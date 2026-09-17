@@ -172,6 +172,8 @@ _MESSAGES = {
         "resume_after_restart": ("یک ساخت ناتمام روی دیسک مانده است: {remaining} "
                                  "دستور از {total} باقی مانده. بگویید «ادامه» تا "
                                  "از همان‌جا ادامه بدهم."),
+        "proposal_retry": ("هیچ‌چیز ذخیره نشده — توضیح پروژه را دوباره بفرستید "
+                           "تا از نو بسازم."),
     },
     "English": {
         "no_key": "❌ Set the API endpoint in settings first.",
@@ -225,6 +227,8 @@ _MESSAGES = {
         "resume_after_restart": ("An unfinished build is on disk: {remaining} of "
                                  "{total} instructions left. Say \"continue\" and "
                                  "I will resume it."),
+        "proposal_retry": ("Nothing was saved -- send the project description "
+                           "again and I will start over."),
     },
 }
 # Arabic speakers get the English table rather than a machine translation:
@@ -495,12 +499,29 @@ class Session:
                 if change:
                     proposal = proposal_engine.load_proposal(path)
                     proposal_engine.apply_change(proposal, change,
-                                                 progress=report)
+                                                 progress=report,
+                                                 should_stop=lambda: job.stopping)
+                    if job.stopping:
+                        # `apply_change` only reaches the caller's save when it
+                        # ran to the end, so the proposal on disk is still the
+                        # last complete one -- the user says the word and it
+                        # replays.
+                        self._settle(PROPOSAL_REVIEW)
+                        return self._say(self._text("stopped") + "\n"
+                                         + self._text("resume"))
                     proposal_engine.save_proposal(proposal, path)
                 else:
                     proposal = proposal_engine.build_proposal(
                         description, path=path, progress=report,
-                        language=self.language)
+                        language=self.language,
+                        should_stop=lambda: job.stopping)
+                    if job.stopping:
+                        # `build_proposal` saves nothing on a stop, so there is
+                        # no half-written proposal on disk to resume into: the
+                        # honest answer is back to idle and start over.
+                        self._settle(IDLE)
+                        return self._say(self._text("stopped") + "\n"
+                                         + self._text("proposal_retry"))
             except Exception:
                 # Same contract as the blueprint stage: what is on disk is
                 # whatever got built before the raise, and PROPOSAL_REVIEW is
@@ -570,7 +591,8 @@ class Session:
                     path=str(project.blueprint_path),
                     proposal_path=str(project.proposal_path),
                     retry_failed=retry,
-                    progress=_stage_reporter(job, blueprint_engine.STAGE_COUNT))
+                    progress=_stage_reporter(job, blueprint_engine.STAGE_COUNT),
+                    should_stop=lambda: job.stopping)
             except Exception:
                 # A raise here is not the same as losing the work: every unit
                 # is checkpointed as it finishes, so the design on disk is
@@ -582,6 +604,16 @@ class Session:
                 # identical but meant the checkpoint was unreachable.
                 self._settle(PROPOSAL_REVIEW)
                 raise
+
+            if job.stopping:
+                # The engine returned at a safe boundary -- between stages,
+                # before a unit, between repair rounds. Everything finished is
+                # checkpointed on disk, so the next "بله" resumes instead of
+                # starting over; this is the proposal gate that does exactly
+                # that.
+                self._settle(PROPOSAL_REVIEW)
+                return self._say(self._text("stopped") + "\n"
+                                 + self._text("resume"))
 
             # `build_blueprint` returns normally when it runs out of quota or
             # budget as well as when it finishes, and both leave a half-built

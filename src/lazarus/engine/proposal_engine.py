@@ -32,6 +32,7 @@ import os
 import re
 import tempfile
 import unicodedata
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import paths
@@ -506,21 +507,61 @@ Return ONLY this JSON:
     return result
 
 
-def fill_all(data: dict, description: str, progress=None) -> int:
-    """Fill every section in parallel, all conditioned on the same brief."""
+class _Stopped(Exception):
+    """
+    Raised by a worker wrapper when a stop was requested before the unit began.
+
+    It is not an AIError and not a failure: the unit never reached the model,
+    so it must not count as an attempt or a loss -- a rerun picks it up as if
+    it were new. The completion loop swallows it.
+    """
+
+
+def fill_all(data: dict, description: str, progress=None,
+             should_stop: Callable[[], bool] | None = None) -> int:
+    """
+    Fill every section in parallel, all conditioned on the same brief.
+
+    `should_stop`, when given, is polled while sections are being submitted.
+    A stop request lets the sections already in flight finish and cancels the
+    ones that have not started, so the stop lands within one wave of calls.
+    """
     brief = data["project_brief"]
     sections = list(data["project_proposal"].items())
     filled = 0
 
+    def stopped() -> bool:
+        return bool(should_stop and should_stop())
+
+    def guarded_section(name, items):
+        # Same airtightness as the blueprint's `guarded`: the pool can start
+        # a queued section between the stop and the cancel sweep.
+        if stopped():
+            raise _Stopped()
+        return _fill_section(name, items, brief, description)
+
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = {
-            pool.submit(_fill_section, name, items, brief, description): name
-            for name, items in sections
-        }
+        futures = {}
+        for name, items in sections:
+            if stopped():
+                break
+            futures[pool.submit(guarded_section, name, items)] = name
+
+        if stopped():
+            for future in futures:
+                future.cancel()
+
         for future in as_completed(futures):
+            if future.cancelled():
+                continue
+            if stopped():
+                for f in futures:
+                    f.cancel()
             name = futures[future]
             try:
                 answers = future.result()
+            except _Stopped:
+                continue
             except AIError as exc:
                 if progress:
                     progress(f"    section '{name}' failed: {exc}")
@@ -902,11 +943,24 @@ def _same_technology(declared: str, real: str) -> bool:
 def build_proposal(description: str, data: dict | None = None,
                    progress=None, save: bool = True,
                    path: str = PROPOSAL_PATH,
-                   language: str = "") -> dict:
-    """Run the whole pipeline and return the finished proposal."""
+                   language: str = "",
+                   should_stop: Callable[[], bool] | None = None) -> dict:
+    """
+    Run the whole pipeline and return the finished proposal.
+
+    `should_stop`, when given, is polled between the numbered steps and before
+    each repair round. A stop request returns whatever the proposal holds at
+    that boundary WITHOUT saving it -- the document on disk stays untouched
+    and the caller decides what to tell the user. The granularity is the step,
+    not the single call: a stop that arrives during a step lets that step
+    finish rather than killing the thread mid-write.
+    """
     def say(message: str):
         if progress:
             progress(message)
+
+    def stopped() -> bool:
+        return bool(should_stop and should_stop())
 
     data = data or blank_proposal()
     data["user_description"] = description
@@ -917,12 +971,24 @@ def build_proposal(description: str, data: dict | None = None,
     data["detected_language"] = brief.get("content_language")
     say(f"        {brief['project_name']} | {brief['project_type']} | {brief['content_language']}")
 
+    if stopped():
+        say("  ! stop requested - proposal not saved")
+        return data
+
     say("  [2/5] answering all sections against the brief...")
-    fill_all(data, description, progress=say)
+    fill_all(data, description, progress=say, should_stop=should_stop)
+
+    if stopped():
+        say("  ! stop requested - proposal not saved")
+        return data
 
     say("  [3/5] local quality gates...")
     failures = run_gates(data)
     say(f"        {len(failures)} answers flagged")
+
+    if stopped():
+        say("  ! stop requested - proposal not saved")
+        return data
 
     say("  [4/5] cross-section contradiction audit...")
     audit_result = audit(data, progress=say)
@@ -933,6 +999,9 @@ def build_proposal(description: str, data: dict | None = None,
     for round_no in range(1, MAX_REPAIR_ROUNDS + 1):
         if not failures and not audit_result.get("contradictions"):
             break
+        if stopped():
+            say("  ! stop requested - proposal not saved")
+            return data
         say(f"  [5/5] repair round {round_no}...")
         repair(data, description, failures, audit_result, progress=say)
         failures = run_gates(data)
@@ -952,9 +1021,15 @@ def build_proposal(description: str, data: dict | None = None,
 # ══════════════════════════════════════════════════════════════════════
 
 
-def apply_change(data: dict, request: str, progress=None) -> dict:
+def apply_change(data: dict, request: str, progress=None,
+                 should_stop: Callable[[], bool] | None = None) -> dict:
     """
     Apply a change in one step.
+
+    `should_stop`, when given, is polled before the rewrite wave and while it
+    is submitting. A stop request returns `{"ok": False, "stopped": True}`
+    with the caller's `data` only partially updated in memory -- the document
+    on disk is untouched, so a retry replays the whole change cleanly.
 
     The original asked the user what they wanted to change *after* they had
     already said so, then patched one or two answers and left the other 56
@@ -1033,23 +1108,48 @@ Return ONLY:
     sections = {item["id"]: section for section, item in iter_items(data)}
     updated = 0
 
+    def stopped() -> bool:
+        return bool(should_stop and should_stop())
+
+    def guarded_repair(target, section, reasons):
+        if stopped():
+            raise _Stopped()
+        return _repair_one(target, section, reasons, brief, description, "")
+
+    if stopped():
+        return {"ok": False, "stopped": True,
+                "error": "stopped by request", "updated": 0}
+
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         futures = {}
         for item_id in affected:
+            if stopped():
+                break
             target = item_by_id(data, item_id)
             if target is None:
                 continue
             futures[
                 pool.submit(
-                    _repair_one, target, sections[item_id],
+                    guarded_repair, target, sections[item_id],
                     [reason, "must match the updated brief exactly"],
-                    brief, description, "",
                 )
             ] = item_id
 
+        if stopped():
+            for future in futures:
+                future.cancel()
+
         for future in as_completed(futures):
+            if future.cancelled():
+                continue
+            if stopped():
+                for f in futures:
+                    f.cancel()
             item_id = futures[future]
-            text = future.result()
+            try:
+                text = future.result()
+            except _Stopped:
+                continue
             target = item_by_id(data, item_id)
             if text and target is not None:
                 target["answer"] = text
@@ -1057,6 +1157,10 @@ Return ONLY:
                 target["sufficient"] = None
                 target["consistent"] = None
                 updated += 1
+
+    if stopped():
+        return {"ok": False, "stopped": True,
+                "error": "stopped by request", "updated": updated}
 
     failures = run_gates(data)
     audit_result = audit(data)

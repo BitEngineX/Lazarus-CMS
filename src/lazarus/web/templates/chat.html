@@ -302,11 +302,11 @@ function sendMsg(){
 }
 
 // A stage can run for a very long time, and the cooperative stop points are
-// already checked inside every stage -- proposal review waits, the executor
-// checks between instructions, the install checks between commands. This just
-// reaches the machinery: `Job.request_stop` flips a flag the worker polls.
-// Stopping is cooperative, so the button stays visible until the poll reports
-// the job actually finished.
+// checked inside every stage -- the executor between instructions, the
+// install between commands, the proposal and blueprint between steps and
+// work units. This just reaches the machinery: `Job.request_stop` flips a
+// flag the worker polls. Stopping is cooperative, so the button stays
+// visible until the poll reports the job actually finished.
 function requestStop(){
     stopBtn.disabled=true;
     fetch('/api/stop',{method:'POST'}).then(r=>r.json()).then(data=>{
