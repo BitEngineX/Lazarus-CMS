@@ -425,8 +425,9 @@ class Executor:
         if not instructions:
             raise ExecutionError("the program has no instructions")
 
+        # `_reload_artifacts` only reads statuses off the same list, so one
+        # fetch serves both the emptiness gate and the loop below.
         self._reload_artifacts()
-        instructions = self.program.get("instructions") or []
         total = len(instructions)
         remaining = [i for i in instructions if i.get("status") != DONE]
         if self.job is not None:
@@ -521,6 +522,7 @@ class Executor:
         # which breaks namedtuple._replace.)
         note = instruction.get("note")
         had_note = bool(note)
+        original_user = prompt.user
         if note:
             correction = _CORRECTION.format(reasons=f"- {note}", target=target)
             prompt = Prompt(
@@ -535,7 +537,10 @@ class Executor:
 
         if fatal or soft:
             self._log(f"  retrying {target}: {'; '.join(fatal + soft)}")
-            retry = prompt.user + _CORRECTION.format(
+            # One correction block, rebuilt from the untouched prompt: when
+            # the instruction already carried a gate note, prompt.user held
+            # a correction and appending another doubled it in the reply.
+            retry = original_user + _CORRECTION.format(
                 reasons="\n".join(f"- {p}" for p in fatal + soft), target=target)
             reply = self.ask(retry, system=prompt.system, max_tokens=budget)
             second = extract_code(reply, target)
