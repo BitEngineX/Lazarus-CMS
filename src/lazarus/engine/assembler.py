@@ -708,10 +708,15 @@ def _declaration(instruction: dict, blueprint: dict, symbols: dict,
 
     # ── backend classes: name plus method signatures ──────────────────
     if op in ("EMIT_MODEL", "EMIT_REPOSITORY", "EMIT_SERVICE", "EMIT_DTO",
-              "EMIT_MIDDLEWARE"):
+              "EMIT_MIDDLEWARE", "EMIT_UTIL"):
         name = (operands.get("class") or operands.get("name")
                 or instruction["label"].rsplit(".", 1)[-1])
         node = rom_class(name)
+        if op == "EMIT_UTIL" and node is None:
+            # The enums util writes str/Enum constants, not a class the
+            # blueprint declares; fabricating a `class enums:` header would
+            # invite exactly that mistake. The one-line summary is honest.
+            return _join([head, isa.describe(op)])
         lines = [head]
         if op == "EMIT_MODEL":
             table = operands.get("table") or ""

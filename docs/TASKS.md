@@ -225,7 +225,7 @@
   مدرک: `compiler_engine.py:8-10` ادعای byte-identical vs `:1767,:1792` — `compiled_at/checked_at` با زمان محلی؛ تست ماسک: بدون این دو، خروجی بایت‌یکسان (zone-1 C2).
   شرح: timestampها به سایدکار یا حذف؛ گردش‌کار diff-based که داک بر آن استوار است کاربردی می‌شود.
 
-- [ ] **T7.6 — قرارداد ISA کامل**
+- [x] **T7.6 — قرارداد ISA کامل** `Issue #19` (PR #41، انباشته روی #37)
   مدرک: `est_tokens` emit می‌شود ولی در `REQUIRED_FIELDS` نیست (`isa.py:280` + `compiler_engine.py:1661`) • سقف `issues[:200]` بدون truncated (`compiler_engine.py:1793`) • EMIT_UTIL/SEED/ROUTER/TEST/INIT_* فقط describe یک‌خطی می‌بینند (`assembler.py:686-687,829-830`) (zone-1 C3).
   شرح: فیلد به قرارداد بیاید یا حذف؛ شمار کل + `truncated:true`؛ رندر امضای متدها مثل EMIT_SERVICE.
 
