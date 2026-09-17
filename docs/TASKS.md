@@ -106,7 +106,7 @@
   مدرک: `blueprint_engine.py:2093-2108,2117-2131` در برابر `:72-75` و `:509`؛ probe: سه resume پیاپی با context خراب → attempts=3 > سقف ۲ و هنوز retry (zone-2 C2).
   شرح: همان گیت `_run_units` برای دو stage تک‌واحدی + ثبت در `exhausted_units` تا `session.py:623` «تاکل‌ناپذیر» را با quota اشتباه نگیرد.
 
-- [ ] **T3.3 — `attempts += 1` برای دستورهای VERIFY خراب**
+- [x] **T3.3 — `attempts += 1` برای دستورهای VERIFY خراب** (#27)
   مدرک: `executor.py:609-612` در برابر `61-66` — reply غیر JSON فقط FLAWED، attempts هرگز بالا نمی‌رود؛ هر resume یک call می‌سوزد (zone-3 C2).
 
 - [ ] **T3.4 — سیاست retirement در repair (تصمیم + اجرا)**
