@@ -86,7 +86,7 @@
   مدرک: editor `rollback/undo/revert_to/mark/delete` صفر فراخوانندهٔ محصولی، `rg validate(` و گیت‌ها در tests/ = ۰ (zone-3 C2 پوشش + zone-3-crosscheck C2).
   شرح: `test_editor.py` (confined/atomic/room/journal) و `test_proposal_gates.py` (`gate_answer`/`run_gates`/`audit`/`apply_change`/`render_markdown`) با سبک fixture-driven موجود.
 
-- [ ] **T2.4 — تست جدولی واژگان گیت**
+- [x] **T2.4 — تست جدولی واژگان گیت** (#24)
   مدرک: `intake.py:525,528` در برابر `session.py:60-77` — «نعم» عربی → درخواستِ تغییر پولی `apply_change` (probe؛ zone-3-crosscheck C1).
   شرح: تستی که هر cannedِ هر زبان که می‌گوید «اكتب X» را با مجموعه‌های `_YES/_NO/_BACK` cross-check کند — «اكتب X در canned ⟹ X ∈ _YES». مکمل ساختاری T7.2.
 
