@@ -74,7 +74,7 @@
 
 ## فاز ۲ — گاردهای رگرسیون و CI
 
-- [ ] **T2.1 — سیم‌کشی خودآزمایی موتور به CI**
+- [x] **T2.1 — سیم‌کشی خودآزمایی موتور به CI** `Issue #14` — PR #32
   مدرک: `test_runner.py` (۲۲۱ چک آفلاین) صفر فراخواننده در src/tests/CI/pyproject/README (zone-2 C2) • `rg "validate\(" tests/` = ۰ (zone-2-crosscheck C2) • `.github/workflows/ci.yml:24` فقط `pytest -q`.
   شرح: یک step در CI (`python -m lazarus.engine.test_runner --offline`) + فایل `tests/test_engine_selftest.py` برای ۶ تابع offline؛ خنثی‌کردن تقارن فریبندهٔ «۲۲۱==۲۲۱». تصمیم SCENARIOS شبانه (پیوست ج سؤال ۶).
 
