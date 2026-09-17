@@ -100,6 +100,11 @@ class LoginGuard:
     proxy-aware: when the operator has set `trust_proxy` in the config, the
     client identity comes from X-Forwarded-For instead of the socket address
     (which would be the proxy's for every user).
+
+    One lock guards the attempt table: Flask answers requests on threads
+    (threaded=True), and two simultaneous logins used to read-modify-write
+    the same dict -- a lost failure here is a lost attempt the attacker gets
+    for free (T5.2).
     """
 
     def __init__(self, max_attempts=LOGIN_MAX_ATTEMPTS, window=LOGIN_WINDOW,
@@ -107,6 +112,7 @@ class LoginGuard:
         self.max_attempts = max_attempts
         self.window = window
         self.path = path or (Path.home() / ".lazarus" / "guard.json")
+        self._lock = threading.Lock()
         self._attempts = self._load()
 
     def _load(self):
@@ -139,19 +145,22 @@ class LoginGuard:
                 del self._attempts[ip]
 
     def is_limited(self, ip):
-        recent = [t for t in self._attempts.get(ip, [])
-                  if time.time() - t < self.window]
-        self._attempts[ip] = recent
-        return len(recent) >= self.max_attempts
+        with self._lock:
+            recent = [t for t in self._attempts.get(ip, [])
+                      if time.time() - t < self.window]
+            self._attempts[ip] = recent
+            return len(recent) >= self.max_attempts
 
     def record(self, ip):
-        self._attempts.setdefault(ip, []).append(time.time())
-        self._prune()
-        self._save()
+        with self._lock:
+            self._attempts.setdefault(ip, []).append(time.time())
+            self._prune()
+            self._save()
 
     def reset(self, ip):
-        self._attempts.pop(ip, None)
-        self._save()
+        with self._lock:
+            self._attempts.pop(ip, None)
+            self._save()
 
 
 class TokenBucket:
@@ -374,6 +383,9 @@ def create_app():
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
+        # The admin plane is not embeddable: clickjacking a logged-in panel
+        # gets nothing else to work with (T5.2).
+        response.headers["X-Frame-Options"] = "DENY"
         return response
 
     # ===== PUBLIC =====
@@ -449,8 +461,15 @@ def create_app():
             return render_template("login.html", error="نام کاربری یا پسورد اشتباه است")
         return render_template("login.html", error=None)
 
-    @app.route("/logout")
+    @app.route("/logout", methods=["POST"])
     def logout():
+        """Sign out. POST only, with the CSRF token (T5.2).
+
+        A GET link let any page -- or a generated one, or an email preview --
+        log the admin out with an <img src>. As a state-changing POST it is
+        already covered by csrf_protect, so only this app's own forms reach
+        it.
+        """
         session.clear()
         return redirect(url_for("index"))
 
