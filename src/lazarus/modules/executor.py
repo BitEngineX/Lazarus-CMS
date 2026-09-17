@@ -607,6 +607,11 @@ class Executor:
             instruction["label"]
 
         if not isinstance(report, dict):
+            # Same accounting as every other failure path: an unreadable
+            # audit reply is an attempt, otherwise this one instruction
+            # burns a fresh call on every resume, forever past the
+            # MAX_ATTEMPTS cap the rest of the loop obeys.
+            instruction["attempts"] = instruction.get("attempts", 0) + 1
             instruction["status"] = FLAWED
             instruction["note"] = "the audit did not return JSON"
             self._log(f"  ? {check}: unreadable reply")
