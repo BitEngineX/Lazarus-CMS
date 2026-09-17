@@ -7,6 +7,19 @@
 
 **کارت‌های GitHub Issues:** TRACKER → [#6](https://github.com/MohannaFateh/Lazarus-CMS/issues/6) • فاز ۰ → [#13](https://github.com/MohannaFateh/Lazarus-CMS/issues/13) • فاز ۱ (C1): T1.1→[#7](https://github.com/MohannaFateh/Lazarus-CMS/issues/7)، T1.2→[#8](https://github.com/MohannaFateh/Lazarus-CMS/issues/8)، T1.3→[#9](https://github.com/MohannaFateh/Lazarus-CMS/issues/9)، T1.4→[#10](https://github.com/MohannaFateh/Lazarus-CMS/issues/10)، T1.5→[#11](https://github.com/MohannaFateh/Lazarus-CMS/issues/11)، T1.6→[#12](https://github.com/MohannaFateh/Lazarus-CMS/issues/12) • فاز ۲→[#14](https://github.com/MohannaFateh/Lazarus-CMS/issues/14) • فاز ۳→[#15](https://github.com/MohannaFateh/Lazarus-CMS/issues/15) • فاز ۴→[#16](https://github.com/MohannaFateh/Lazarus-CMS/issues/16) • فاز ۵→[#17](https://github.com/MohannaFateh/Lazarus-CMS/issues/17) • فاز ۶→[#18](https://github.com/MohannaFateh/Lazarus-CMS/issues/18) • فاز ۷→[#19](https://github.com/MohannaFateh/Lazarus-CMS/issues/19) • فاز ۸→[#20](https://github.com/MohannaFateh/Lazarus-CMS/issues/20)
 
+**تقسیم‌بندی ایجنت‌ها (پروتکل برداشتن کار از GitHub:** [`AGENT_WORKFLOW.md`](AGENT_WORKFLOW.md)**):**
+
+| ایجنت | ناحیهٔ مالکیت | تسک‌ها |
+|-------|----------------|--------|
+| **A** (هماهنگ‌کننده) | `compiler_engine` `assembler` `isa` `intake` `lib` `paths` `compiler_runner` `proposal_engine` | T0.5، T1.5، T2.2، T3.6، T4.4، T4.5، T5.7، T6.2، T7.3–T7.8 (۱۴) |
+| **B** | `blueprint_engine` `blueprint_runner` `test_runner` `reference_rom` | T1.1، T2.1، T3.1، T3.2، T5.8، T6.1، T6.3، T6.4، T7.1، T7.9، T7.12 (۱۱) |
+| **C** | `session` `executor` `jobs` `repair` `toolchain` `projects` `editor` | T1.3، T2.3، T2.4، T3.3–T3.5، T4.1–T4.3، T7.2، T7.10، T7.11، T8.1 (۱۳) |
+| **D** | `web/app.py` `templates` `runtime` `memory` `config` | T1.2، T1.4، T1.6، T2.5، T5.1–T5.6 (۱۰) |
+| مالک پروژه | — | T0.1، T0.3، T0.4 |
+| تیم کامل | — | T0.2 (راهبر A)، T8.2 (راهبر A)، T8.3 (هر ایجنت C1های خودش) |
+
+پرامپت شروع هر ایجنت: `prompts/agent-A.md` تا `prompts/agent-D.md` — مالکیت فقط در GitHub اعمال می‌شود (برچسب‌های `agent:*`، کامنت تخصیص روی هر Issue، Milestone فازها).
+
 ---
 
 ## فاز ۰ — هم‌آوری تیم و تصمیم‌ها (قبل از هر PR کد)
