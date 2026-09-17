@@ -517,3 +517,95 @@ def test_stop_with_nothing_running_says_so(auth_client):
 
 def test_stop_requires_login(client):
     assert client.post("/api/stop", json={}).status_code == 401
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  The error catalog (T5.4): bounded messages, tracebacks stay server-side
+# ═══════════════════════════════════════════════════════════════════════
+
+def test_chat_failure_names_no_raw_exception(auth_client, monkeypatch):
+    """A session explosion used to ship str(e): paths, prompts, all of it."""
+    from lazarus.modules import session as chat_session
+
+    def boom(self, msg):
+        raise RuntimeError(f"secret at /home/ali/.lazarus exploded: {msg}")
+
+    monkeypatch.setattr(chat_session.Session, "handle", boom)
+    r = _post_json(auth_client, "/api/chat", {"message": "سلام"})
+    body = r.get_json()
+    assert r.status_code == 500
+    assert body["status"] == "error"
+    assert "/home/ali" not in body["response"]
+    assert "RuntimeError" not in body["response"]
+
+
+def test_aierror_is_translated_honestly(auth_client, monkeypatch):
+    from lazarus.engine.lib import AIError
+    from lazarus.modules import session as chat_session
+
+    def boom(self, msg):
+        raise AIError("no usable reply")
+
+    monkeypatch.setattr(chat_session.Session, "handle", boom)
+    body = _post_json(auth_client, "/api/chat", {"message": "سلام"}).get_json()
+    assert "سرویس هوش مصنوعی" in body["error"]
+    assert "no usable reply" not in body["error"]
+
+
+def test_fetch_models_translates_network_errors(auth_client, monkeypatch):
+    import requests
+
+    def refuse(*a, **kw):
+        raise requests.exceptions.ConnectionError("refused to 10.0.0.1")
+
+    monkeypatch.setattr("lazarus.web.app.requests.get", refuse)
+    body = _post_json(auth_client, "/api/fetch-models",
+                      {"api_url": "https://api.example.com/v1",
+                       "api_key": "sk"}).get_json()
+    assert "اتصال" in body["error"]
+    assert "10.0.0.1" not in body["error"]
+
+
+def test_job_error_string_passes_bounded(auth_client, app_ctx):
+    """A long raw error on a finished job is capped to a sentence, not a log."""
+    job = _finish("blueprint", boom="x" * 400)
+    data = auth_client.get(f"/api/build/{job.id}").get_json()
+    assert len(data["response"]) <= 205
+    assert data["response"].endswith("...")
+
+
+def test_unhandled_500_answers_json_and_logs(client, app_ctx):
+    """The handler is the last line of defence; the traceback stays in the log."""
+    import logging
+
+    app, _, _ = app_ctx
+    app.config["PROPAGATE_EXCEPTIONS"] = False
+
+    @app.route("/api/boom")
+    def boom():
+        raise RuntimeError("raw internal detail")
+
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    app.logger.addHandler(handler)
+
+    r = client.get("/api/boom")
+    assert r.status_code == 500
+    body = r.get_json()
+    assert "خطای داخلی سرور" in body["error"]
+    assert "raw internal detail" not in body["error"]
+    assert records  # the traceback reached the server logger
+
+
+def test_unhandled_500_renders_an_honest_html_page(client, app_ctx):
+    app, _, _ = app_ctx
+    app.config["PROPAGATE_EXCEPTIONS"] = False
+
+    @app.route("/boom-page")
+    def boom_page():
+        raise RuntimeError("nope")
+
+    r = client.get("/boom-page")
+    assert r.status_code == 500
+    assert "خطای داخلی سرور" in r.get_data(as_text=True)

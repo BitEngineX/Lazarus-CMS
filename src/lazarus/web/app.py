@@ -223,6 +223,33 @@ def _saved_model(config, index):
     return entry if isinstance(entry, dict) else None
 
 
+def _friendly_error(exc) -> str:
+    """
+    A bounded translation of a failure, for chat bubbles and JSON errors.
+
+    Known classes get one short, honest sentence. Anything else gets a
+    generic line -- str(exc) of an unknown exception never reaches the page,
+    because exceptions have carried absolute paths, provider URLs and
+    fragments of the user's own prompt before. Tracebacks go to the server
+    log and, inside a job, to the job log -- and only there.
+    """
+    if isinstance(exc, BaseException):
+        from ..engine.lib import AIError
+        if isinstance(exc, AIError):
+            return ("سرویس هوش مصنوعی در دسترس نیست یا پاسخ قابل‌استفاده "
+                    "نداد؛ تنظیمات API و اتصال را بررسی کنید.")
+        if isinstance(exc, requests.exceptions.RequestException):
+            return "اتصال به ارائه‌دهنده برقرار نشد؛ آدرس و شبکه را بررسی کنید."
+        if isinstance(exc, OSError):
+            return "خطای دیسک یا شبکه رخ داد؛ دوباره تلاش کنید."
+        return "خطای غیرمنتظره‌ای رخ داد؛ جزئیات در لاگ سرور ثبت شد."
+    # A finished job already carries a plain string -- jobs.py keeps the
+    # traceback in the job log and hands the message on. Keep it whole but
+    # bounded: a message is a sentence, not a log dump.
+    text = " ".join(str(exc).split())
+    return text if len(text) <= 200 else text[:197] + "..."
+
+
 def _serve(path):
     ext = path.suffix.lower()
     ct = CONTENT_TYPES.get(ext, "application/octet-stream")
@@ -376,6 +403,24 @@ def create_app():
         response.headers["Expires"] = "0"
         return response
 
+    @app.errorhandler(500)
+    def internal_error(exc):
+        """
+        The last line of defence: no raw traceback leaves the process.
+
+        Without this, an unhandled exception answered with werkzeug's own
+        error page -- exception text, frames and all -- to whoever held the
+        URL. The page gets one honest sentence; the traceback goes to the
+        server log where someone who can act on it reads it.
+        """
+        app.logger.error("unhandled error on %s", request.path, exc_info=True)
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "خطای داخلی سرور؛ جزئیات در لاگ ثبت شد.",
+                            "status": "error"}), 500
+        return render_template(
+            "error.html",
+            message="خطای داخلی سرور؛ لطفاً دوباره تلاش کنید."), 500
+
     # ===== PUBLIC =====
 
     @app.route("/")
@@ -515,7 +560,9 @@ def create_app():
         try:
             result = chat_session.Session(cfg()).handle(msg)
         except Exception as e:
-            return jsonify({"response": f"❌ خطا: {e}", "error": str(e),
+            app.logger.error("chat turn failed", exc_info=True)
+            message = _friendly_error(e)
+            return jsonify({"response": f"❌ {message}", "error": message,
                             "status": "error", "files": []}), 500
         _remember("user", msg)
         # A turn that started a job has not said anything yet -- its real reply
@@ -586,7 +633,7 @@ def create_app():
         else:
             finished = {**snap, "status": "error", "files": [],
                         "error": job.error,
-                        "response": f"❌ {job.error or 'the job produced no result'}"}
+                        "response": f"❌ {_friendly_error(job.error) or 'the job produced no result'}"}
         _remember_once(job.id, finished.get("response", ""))
         return jsonify(finished)
 
@@ -609,7 +656,8 @@ def create_app():
                 return jsonify({"models": sorted(models)})
             return jsonify({"error": f"HTTP {r.status_code}", "models": []})
         except Exception as e:
-            return jsonify({"error": str(e), "models": []})
+            app.logger.warning("fetch-models failed: %s", e)
+            return jsonify({"error": _friendly_error(e), "models": []})
 
     @app.route("/api/test-model", methods=["POST"])
     def api_test_model():
@@ -655,7 +703,8 @@ def create_app():
                 content = choices[0].get("message", {}).get("content") or "ok"
             return jsonify({"ok": True, "response": content[:50], "model": model})
         except Exception as e:
-            return jsonify({"ok": False, "error": str(e)})
+            app.logger.warning("test-model failed: %s", e)
+            return jsonify({"ok": False, "error": _friendly_error(e)})
 
     @app.route("/api/save-password", methods=["POST"])
     def api_save_password():
