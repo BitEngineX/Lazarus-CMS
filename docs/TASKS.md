@@ -113,7 +113,7 @@
   مدرک: `repair.py:351,137-163` attempts دائمی و persist، هیچ resetی در کد نیست (zone-3 C2) • `repair.py:29` docstring «دو شکست پیاپی» خلاف کد (zone-4 C2) • اقتصاد کل: ۱۵ کال/install، pip/npm هرکدام تا ۶ (zone-4-crosscheck C2).
   شرح: تصمیم محصول (پیوست ج سؤال ۱۳): TTL یا reset با build موفق/تغییر فایل یا دستور documented؛ docstring هم‌تراز شود؛ راه نجات `repair_state.json` مستند شود.
 
-- [ ] **T3.5 — بستهٔ اقتصاد toolchain/repair**
+- [x] **T3.5 — بستهٔ اقتصاد toolchain/repair** (#42)
   مدرک: عدم تقارن حلقهٔ repair برای tests — سقف واقعی ۳ فایل در برابر ~۱۵ import (`toolchain.py:393-399` vs `379-385`) (zone-4 C2) • برش ۱۲k فایل بزرگ در repair (`repair.py:381,388`) (zone-4 C2) • اجرای دوبارهٔ check بعد از repair موفق (`toolchain.py:345-351`) و `repair_state.json` با `write_text` غیراتمیک (`repair.py:157-163`) (zone-4-crosscheck C3).
   شرح: helper مشترک حلقهٔ progress-driven برای مرحلهٔ tests؛ رزرو بودجهٔ import در برابر pip/npm؛ فایل >۱۲k یا ردّ با پیام یا بازهٔ حول traceback؛ استفاده از آخرین outcome؛ نوشتن اتمیک state.
 
