@@ -253,6 +253,17 @@ def _friendly_error(exc) -> str:
         if isinstance(exc, AIError):
             return ("سرویس هوش مصنوعی در دسترس نیست یا پاسخ قابل‌استفاده "
                     "نداد؛ تنظیمات API و اتصال را بررسی کنید.")
+        # Two known classes outside the AIError family (neither subclasses
+        # it). "Unexpected" would be a lie for a failure the pipeline
+        # documents; each gets one honest sentence instead.
+        from ..modules.executor import ExecutionError
+        from ..engine.compiler_engine import CompileError
+        if isinstance(exc, ExecutionError):
+            return ("اجرای کد تولیدشده شکست خورد؛ جزئیات در لاگ ساخت "
+                    "ثبت شد.")
+        if isinstance(exc, CompileError):
+            return ("برنامهٔ تولیدشده معتبر نبود؛ ساخت متوقف شد و جزئیات "
+                    "در لاگ سرور ثبت شد.")
         if isinstance(exc, requests.exceptions.RequestException):
             return "اتصال به ارائه‌دهنده برقرار نشد؛ آدرس و شبکه را بررسی کنید."
         if isinstance(exc, OSError):

@@ -726,6 +726,36 @@ def test_aierror_is_translated_honestly(auth_client, monkeypatch):
     assert "no usable reply" not in body["error"]
 
 
+def test_execution_error_is_translated_honestly(auth_client, monkeypatch):
+    """T5.4 names three known classes; ExecutionError is one of them."""
+    from lazarus.modules.executor import ExecutionError
+    from lazarus.modules import session as chat_session
+
+    def boom(self, msg):
+        raise ExecutionError("NameError: boom at /home/ali/.lazarus/app.py")
+
+    monkeypatch.setattr(chat_session.Session, "handle", boom)
+    body = _post_json(auth_client, "/api/chat", {"message": "سلام"}).get_json()
+    assert "اجرای کد تولیدشده" in body["error"]
+    assert "/home/ali" not in body["error"]
+    assert "NameError" not in body["error"]
+
+
+def test_compile_error_is_translated_honestly(auth_client, monkeypatch):
+    """T5.4 names three known classes; CompileError is one of them."""
+    from lazarus.engine.compiler_engine import CompileError
+    from lazarus.modules import session as chat_session
+
+    def boom(self, msg):
+        raise CompileError("unknown opcode EMIT_X at /tmp/program.json")
+
+    monkeypatch.setattr(chat_session.Session, "handle", boom)
+    body = _post_json(auth_client, "/api/chat", {"message": "سلام"}).get_json()
+    assert "برنامهٔ تولیدشده" in body["error"]
+    assert "/tmp/program.json" not in body["error"]
+    assert "EMIT_X" not in body["error"]
+
+
 def test_fetch_models_translates_network_errors(auth_client, monkeypatch):
     import requests
 
