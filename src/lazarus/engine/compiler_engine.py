@@ -53,7 +53,6 @@ import json
 import math
 import os
 import re
-import time
 
 from . import isa
 from . import paths
@@ -1764,7 +1763,6 @@ def compile_blueprint(bp: dict, *, profile_name: str = profiles.DEFAULT,
         "blueprint_path": blueprint_path,
         "project_name": context.get("project_name")
                         or (bp.get("source") or {}).get("project_name"),
-        "compiled_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "compiler_version": COMPILER_VERSION,
         "depth": depth,
     }
@@ -1789,7 +1787,6 @@ def compile_blueprint(bp: dict, *, profile_name: str = profiles.DEFAULT,
     }
     program["validation"] = {
         "status": "ok" if not problems else "failed",
-        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "issues": problems[:200],
     }
     if problems:
