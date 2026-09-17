@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import textwrap
 from pathlib import Path
@@ -348,6 +349,112 @@ def test_status_forgets_a_dead_pid(tmp_path):
         json.dumps({"pid": 999_999_999, "port": 5199}), encoding="utf-8")
     assert runtime.status(project.src)["running"] is False
     assert not (project.src / runtime.PIDFILE).exists()
+
+
+# ══════════════════════════════════════════════════════════════════
+#  stop() must verify identity before it signals
+# ══════════════════════════════════════════════════════════════════
+
+def _spawn(argv_tail: list[str]) -> subprocess.Popen:
+    """A real, slow, killable process with an argv a test controls."""
+    return subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"] + argv_tail,
+        stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+def _write_pidfile(src: Path, pid: int, port: int, token: str) -> None:
+    (src / runtime.PIDFILE).write_text(json.dumps(
+        {"pid": pid, "port": port, "token": token, "started": 0}),
+        encoding="utf-8")
+
+
+def test_stop_refuses_to_signal_a_recycled_pid(tmp_path):
+    """
+    The C1: the recorded server died, the OS handed its PID to an innocent
+    process, and stop() used to SIGTERM that stranger on the strength of the
+    number alone. Identity must be proven before any signal now.
+    """
+    innocent = _spawn([])  # argv carries neither serve.py nor the token
+    try:
+        project = FakeProject(tmp_path)
+        _write_pidfile(project.src, innocent.pid, 5155, "deadbeef")
+        assert runtime.stop(project.src) is False
+        assert innocent.poll() is None          # the stranger lives
+        assert not (project.src / runtime.PIDFILE).exists()  # the lie is gone
+    finally:
+        innocent.kill()
+        innocent.wait()
+
+
+def test_status_refuses_a_recycled_pid(tmp_path):
+    """A recycled PID must not be reported as a live site either."""
+    innocent = _spawn([])
+    try:
+        project = FakeProject(tmp_path)
+        _write_pidfile(project.src, innocent.pid, 5155, "deadbeef")
+        assert runtime.status(project.src)["running"] is False
+        assert not (project.src / runtime.PIDFILE).exists()
+    finally:
+        innocent.kill()
+        innocent.wait()
+
+
+def test_stop_refuses_a_foreign_lazarus_server(tmp_path):
+    """Right argv shape, wrong token: another project's server must survive."""
+    foreign = _spawn([runtime.SERVE_FILE, "--port", "5166",
+                      "--serve-token", "their-token"])
+    try:
+        project = FakeProject(tmp_path)
+        _write_pidfile(project.src, foreign.pid, 5155, "our-token")
+        assert runtime.stop(project.src) is False
+        assert foreign.poll() is None
+    finally:
+        foreign.kill()
+        foreign.wait()
+
+
+def test_stop_kills_the_verified_server(tmp_path):
+    """The happy path: argv and token both match, so the signal goes out."""
+    ours = _spawn([runtime.SERVE_FILE, "--port", "5155",
+                   "--serve-token", "our-token"])
+    try:
+        project = FakeProject(tmp_path)
+        _write_pidfile(project.src, ours.pid, 5155, "our-token")
+        assert runtime.stop(project.src) is True
+        assert ours.wait(timeout=15) != 0       # terminated, not exited
+        assert not (project.src / runtime.PIDFILE).exists()
+    finally:
+        if ours.poll() is None:
+            ours.kill()
+            ours.wait()
+
+
+def test_stop_escalates_to_sigkill_when_sigterm_is_ignored(tmp_path,
+                                                            monkeypatch):
+    """A server that swallows SIGTERM still gets SIGKILL after the grace."""
+    monkeypatch.setattr(runtime, "_STOP_GRACE", 0.5)
+    stubborn = subprocess.Popen(
+        [sys.executable, "-c",
+         "import signal, time; signal.signal(signal.SIGTERM, "
+         "signal.SIG_IGN); time.sleep(120)",
+         runtime.SERVE_FILE, "--port", "5155", "--serve-token", "tok"],
+        stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        project = FakeProject(tmp_path)
+        _write_pidfile(project.src, stubborn.pid, 5155, "tok")
+        assert runtime.stop(project.src) is True
+        assert stubborn.wait(timeout=15) != 0   # killed, not polite
+    finally:
+        if stubborn.poll() is None:
+            stubborn.kill()
+            stubborn.wait()
+
+
+def test_free_port_does_not_hand_out_the_same_port_twice():
+    """Two callers in one process race for the same bind otherwise (TOCTOU)."""
+    first = runtime.free_port()
+    second = runtime.free_port()
+    assert first != second
 
 
 # ══════════════════════════════════════════════════════════════════════

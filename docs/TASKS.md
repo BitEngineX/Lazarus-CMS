@@ -58,7 +58,7 @@
   مدرک: `session.py:644-646,659-684` + `compiler_engine.py:1762-1777` (zone-3 C1).
   شرح: «نه» در گیت program → «بله» در گیت blueprint → compile نو روی همان `program.json` → پاک‌شدن `status/attempts/todo`ی ~۶۰ کال پولی. فیکس: merge وضعیت‌ها با کلید `addr` در `save_program`/`_compile`، یا قفل recompile وقتی برنامهٔ ناتمام روی دیسک است (تصمیم شکل فیکس: پیوست ج سؤال ۱۱). در همین تسک تکلیف `executor.reset` (فقط-تست) روشن شود.
 
-- [ ] **T1.4 — ایمن‌سازی `runtime.stop` در برابر PID recycling** `Issue #—`
+- [x] **T1.4 — ایمن‌سازی `runtime.stop` در برابر PID recycling** `Issue #10` (PR #22)
   مدرک: `runtime.py:236-243,491-515` (zone-4 C1-2) • شاخهٔ pidfile فقط SIGTERM: `runtime.py:502-512` (zone-4 C3) • `free_port` TOCTOU و `_alive` بدون هویت: `runtime.py:186-203` (zone-4-crosscheck C3).
   شرح: توکن تصادفی در pidfile + صحه‌گذاری `/proc/<pid>/cmdline` پیش از `killpg`؛ زنجیرهٔ SIGTERM→wait→SIGKILL؛ تست PID بازیافت‌شده (حفرهٔ پوشش‌شده در `test_runtime_repair.py:345-350` نبود).
 
@@ -82,11 +82,11 @@
   مدرک: `test_brief_guarantees.py:28-43` — هیچ کد محصولی صدا نمی‌زند، به انتساب‌های خودش assert می‌زند (zone-4 C2 + zone-4-crosscheck C3).
   شرح: تست باید `build_brief`/`_bind_stack_to_profile` واقعی را با reply جعلی صدا بزند (الگوی ۵ تست واقعیِ دیگرِ همان فایل).
 
-- [ ] **T2.3 — پوشش رفتاری editor و گیت‌های proposal**
+- [x] **T2.3 — پوشش رفتاری editor و گیت‌های proposal** (#23)
   مدرک: editor `rollback/undo/revert_to/mark/delete` صفر فراخوانندهٔ محصولی، `rg validate(` و گیت‌ها در tests/ = ۰ (zone-3 C2 پوشش + zone-3-crosscheck C2).
   شرح: `test_editor.py` (confined/atomic/room/journal) و `test_proposal_gates.py` (`gate_answer`/`run_gates`/`audit`/`apply_change`/`render_markdown`) با سبک fixture-driven موجود.
 
-- [ ] **T2.4 — تست جدولی واژگان گیت**
+- [x] **T2.4 — تست جدولی واژگان گیت** (#24)
   مدرک: `intake.py:525,528` در برابر `session.py:60-77` — «نعم» عربی → درخواستِ تغییر پولی `apply_change` (probe؛ zone-3-crosscheck C1).
   شرح: تستی که هر cannedِ هر زبان که می‌گوید «اكتب X» را با مجموعه‌های `_YES/_NO/_BACK` cross-check کند — «اكتب X در canned ⟹ X ∈ _YES». مکمل ساختاری T7.2.
 
@@ -106,7 +106,7 @@
   مدرک: `blueprint_engine.py:2093-2108,2117-2131` در برابر `:72-75` و `:509`؛ probe: سه resume پیاپی با context خراب → attempts=3 > سقف ۲ و هنوز retry (zone-2 C2).
   شرح: همان گیت `_run_units` برای دو stage تک‌واحدی + ثبت در `exhausted_units` تا `session.py:623` «تاکل‌ناپذیر» را با quota اشتباه نگیرد.
 
-- [ ] **T3.3 — `attempts += 1` برای دستورهای VERIFY خراب**
+- [x] **T3.3 — `attempts += 1` برای دستورهای VERIFY خراب** (#27)
   مدرک: `executor.py:609-612` در برابر `61-66` — reply غیر JSON فقط FLAWED، attempts هرگز بالا نمی‌رود؛ هر resume یک call می‌سوزد (zone-3 C2).
 
 - [ ] **T3.4 — سیاست retirement در repair (تصمیم + اجرا)**
@@ -125,11 +125,11 @@
 
 ## فاز ۴ — گیت‌های صحت و زخم NameError
 
-- [ ] **T4.1 — بستهٔ چهار پچ گیت import/decorator (اثبات‌شده با probe)**
+- [x] **T4.1 — بستهٔ چهار پچ گیت import/decorator (اثبات‌شده با probe)** (#31)
   مدرک: `executor.py:757-809` — plain `import x.y` هیچ‌جا چک نمی‌شود + فایل ریشه‌ای کل گیت مطلق را skip می‌کند • `executor.py:845-883` — false positive برای `from package import submodule` • `executor.py:265-306` — نام bind‌شده در بدنهٔ تابع به‌عنوان دکوراتور پذیرفته می‌شود (zone-3 C2؛ probe T1-T4).
   شرح: الگوی `^\s*import\s+X(\.Y)+` به اسکن اضافه شود؛ ریشهٔ package از writes پروفایل؛ پذیرش alias وقتی `editor.exists(target + ".py")`؛ decorator rootها فقط از bindهای سطح ماژول. هر پچ <۱۰ خط.
 
-- [ ] **T4.2 — گریت سطح-ماژول (کلاس B)**
+- [x] **T4.2 — گریت سطح-ماژول (کلاس B)** (#34)
   مدرک: `bp = admin_blueprint` در سطح ماژول از هر سه گیت رد می‌شود — فقط بعد از پایان build با import_check دیده می‌شود (zone-3-crosscheck C2، probe 1).
   شرح: نام‌های `ast.Name(Store)` سطح ماژول با boundها مقایسه شوند (همان منطق `_undefined_decorators` بدون قید دکوراتور) — ارزان و در لحظهٔ نوشتن فایل.
 
