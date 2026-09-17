@@ -209,7 +209,7 @@
   مدرک: کالبدشکافی ۸ بلوک با خط (zone-2 C2/MVP3) • جدول نام دقیق توابع هر ماژول (zone-2-crosscheck MVP3).
   شرح: `blueprint_store` (~۲۹۰L: مخزن checkpoint + Budget + پرس‌وجو) • `blueprint_units` (~۲۰۰L: `_run_units` + رسترها + دیوار quota) • `blueprint_stages` (~۱٬۰۵۰L: ۹ جفت build_X/_apply_X stateless) • `blueprint_validate` (~۳۸۰L: ۷ `_check_*` + validate + repair) • فاساد ~۳۰۰L با re-export تا `session.py:35` و `blueprint_runner.py:36` نشکنند. پیش‌نیاز: T2.1 (گارد)؛ هم‌زمان `SCRIPT_DIR` حذف و کامنت `:501` اصلاح (T6.1/T6.4).
 
-- [ ] **T7.2 — واژگان مشترک گیت‌ها (ریشه‌کن‌کردن واگرایی «نعم»)**
+- [x] **T7.2 — واژگان مشترک گیت‌ها (ریشه‌کن‌کردن واگرایی «نعم»)** (#44)
   مدرک: `session._YES` (۷۷ واژه) vs `proposal_runner._YES` (۳۹) با ۹+۱۳ واژهٔ یک‌طرفه؛ `_LADDER` کپی حرف‌به‌حرف (`session.py:53,98-104` vs `intake.py:535`) (zone-3 C3) • «نعم» C1 (zone-3-crosscheck).
   شرح: ماژول کوچک `gates_vocabulary` با `_YES/_NO/_BACK/_FILLER/canned`؛ import در session/intake/proposal_runner (یا حذف runner طبق T6.1)؛ T2.4 آن را قفل می‌کند.
 
