@@ -74,6 +74,10 @@ _SEGMENT_ORDER = {"const": 0, "rom": 1, "ram": 2, "fs": 3}
 # one file is already the point at which the file is too ambitious.
 MAX_PARTS = 4
 
+# The validation block keeps at most this many issues; `issue_count` and
+# `truncated` say when the list was cut.
+_ISSUE_CAP = 200
+
 
 class CompileError(Exception):
     """The blueprint cannot be turned into a program."""
@@ -1787,12 +1791,19 @@ def compile_blueprint(bp: dict, *, profile_name: str = profiles.DEFAULT,
     }
     program["validation"] = {
         "status": "ok" if not problems else "failed",
-        "issues": problems[:200],
+        "issues": problems[:_ISSUE_CAP],
+        "issue_count": len(problems),
+        "truncated": len(problems) > _ISSUE_CAP,
     }
     if problems:
-        raise CompileError(
+        # The full program rides along on the error, so a caller can save it
+        # and read the validation block -- the truncated list included --
+        # instead of learning about 200 of its 341 problems.
+        error = CompileError(
             f"the compiler produced {len(problems)} illegal instructions, "
             f"which is a compiler bug: " + "; ".join(problems[:3]))
+        error.program = program
+        raise error
     return program
 
 
