@@ -48,60 +48,18 @@ CHAT = "chat"
 WORKING = "working"
 ERROR = "error"
 
-# How many unclear turns before the nudge stops being gentle. Mirrors the
-# ladder intake uses for the same escalation.
-_LADDER = ["greet", "again", "template", "warn"]
-
-
-def _norm_set(words) -> set[str]:
-    return {n for n in (intake.normalize(w) for w in words) if n}
-
-
-_YES = _norm_set([
-    "بله", "بلی", "آره", "اره", "آری", "اوکی", "باشه", "تایید", "تأیید",
-    "تاییده", "درسته", "درست است", "موافقم", "قبول", "برو", "بریم", "ادامه",
-    "ادامه بده", "ادامه بذه", "ادامه بدهید", "انجام بده", "انجام بذه", "بساز", "شروع کن", "حله", "عالیه", "خوبه",
-    "yes", "yeah", "yep", "yup", "y", "ok", "okay", "sure", "confirm",
-    "confirmed", "approve", "approved", "agreed", "go", "go ahead",
-    "continue", "proceed", "do it", "build it", "lgtm", "looks good",
-    "perfect", "great", "fine",
-    # Install/deploy verbs: at the BUILT gate the natural answer to "shall I
-    # install?" is "نصب کن", not "بله". Without these the message fell through
-    # to _idle and started a whole new proposal -- the user watched an hour of
-    # build work get replaced by "what would you like to build?".
-    "نصب", "نصب کن", "نصبش کن", "نصب کنید", "راه انداز", "راه بنداز",
-    "راه اندازی کن", "اجرا", "اجرا کن", "اجراش کن", "بالا بیار", "دیپلوی",
-    "دیپلوی کن", "منتشر کن", "انتشار",
-    "install", "install it", "deploy", "deploy it", "publish", "run",
-    "run it", "launch", "launch it", "ship it", "set it up",
-])
-
-_NO = _norm_set([
-    "نه", "نخیر", "نه خیر", "خیر", "نمیخوام", "نمی خوام", "لغو", "کنسل",
-    "بیخیال", "بی خیال", "متوقف", "توقف", "نه فعلا",
-    "no", "nope", "nah", "n", "cancel", "stop", "not yet", "abort",
-    "never mind", "nevermind",
-])
-
-_BACK = _norm_set([
-    "برگرد", "برگردیم", "بازگشت", "عقب", "اصلاح", "تغییر", "عوض کن", "ویرایش",
-    "back", "go back", "revise", "change", "edit",
-])
-
-# Words that can ride along with a verdict without changing it. Without these,
-# "yes please" would be read as a revision note.
-#
-# The verbs matter as much as the politeness: "بله تایید میکنم" is three words
-# of pure agreement, and it was being read as a revision because "میکنم" was in
-# neither table. That answer then cost a four-minute proposal rewrite and left
-# the user at the same gate -- a wrong reading here is expensive, not cosmetic.
-_FILLER = _norm_set([
-    "لطفا", "ممنون", "مرسی", "حالا", "خب", "پس", "دیگه", "هست", "است",
-    "میکنم", "می کنم", "میکنیم", "کن", "کنید", "بکن", "رو", "را", "این",
-    "همینه", "همین", "خیلی", "کاملا", "البته",
-    "please", "thanks", "thank you", "then", "now", "it", "is", "this",
-    "that", "all", "very", "totally", "of course", "do", "with",
-])
+# One verdict vocabulary for every gate (T7.2): the web session and the CLI
+# review loop must answer the same word the same way. The "نعم" the Arabic
+# canned prompt teaches is a verdict here now, exactly as it is there.
+from ..engine.gates_vocabulary import (  # noqa: E402
+    BACK as _BACK,
+    lang_key,
+    FILLER as _FILLER,
+    LADDER as _LADDER,
+    NO as _NO,
+    norm_set as _norm_set,
+    YES as _YES,
+)
 
 
 def _matches(message: str, vocabulary: set[str]) -> bool:
@@ -271,13 +229,10 @@ _MESSAGES["Arabic"] = _MESSAGES["English"]
 
 def _family(language: str) -> str:
     """
-    Which table to answer from.
-
-    Deliberately intake's own mapping rather than a copy: a second copy would
-    silently disagree the first time intake learns a language, and the user
-    would get one stage in Persian and the next in English.
+    Which canned table to answer from. One mapping, shared by every stack
+    that talks to a user -- the same reason the vocabulary is shared.
     """
-    return intake._lang_key(language)
+    return lang_key(language)
 
 
 # ══════════════════════════════════════════════════════════════════════
