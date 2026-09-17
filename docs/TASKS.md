@@ -62,7 +62,7 @@
   مدرک: `runtime.py:236-243,491-515` (zone-4 C1-2) • شاخهٔ pidfile فقط SIGTERM: `runtime.py:502-512` (zone-4 C3) • `free_port` TOCTOU و `_alive` بدون هویت: `runtime.py:186-203` (zone-4-crosscheck C3).
   شرح: توکن تصادفی در pidfile + صحه‌گذاری `/proc/<pid>/cmdline` پیش از `killpg`؛ زنجیرهٔ SIGTERM→wait→SIGKILL؛ تست PID بازیافت‌شده (حفرهٔ پوشش‌شده در `test_runtime_repair.py:345-350` نبود).
 
-- [ ] **T1.5 — قفل رگرسیون CSRF و امنیت وب** `Issue #—`
+- [x] **T1.5 — قفل رگرسیون CSRF و امنیت وب** `Issue [#11](https://github.com/MohannaFateh/Lazarus-CMS/issues/11)` — PR [#21](https://github.com/MohannaFateh/Lazarus-CMS/pull/21) (۲۳۶ سبز؛ قفل exfil = xfail پیونده‌خورده با #8 تا merge شدن T1.2)
   مدرک: mutation-proven: حذف کامل `csrf_protect` (`app.py:276-297`) → هر ۴۵ تست وب سبز (zone-4-crosscheck C2) • شکاف‌های پوشش: ردّ CSRF، فلگ‌های کوکی، 429 چت، exfil، ۵ روت بی‌تست (zone-4 C2 + جدول سلامت tests).
   شرح: ۴ تست منفی — POST احرازشده بدون توکن→400، فلگ‌های کوکی، 429 یازدهمین پیام چت، «کلید فعال به URL بیرونی نمی‌رود»؛ + پوشش ۵ روت بی‌هیچ تست: `/api/save-depth` `/api/stats` `/api/fetch-models` `/api/remove-model` `/api/save-username`.
 
