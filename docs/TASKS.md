@@ -221,7 +221,7 @@
   مدرک: `_ROLES` هاردکد Flask/React (`assembler.py:891-900`) (zone-1 C2) • `_REACT` کپی دستی BOOTSTRAP (`compiler_engine.py:1713-1714`) (zone-1 C3) • ~۱۵ attribute duck-typing + متن «Flask + React + SQLite» در `_bind_stack_to_profile` + serve/publish هاردکد (zone-4-crosscheck C2).
   شرح: ROLE به پروفایل (مثل RULES)؛ `_REACT` از `profile.BOOTSTRAP`؛ تصمیم جلسه (پیوست ج سؤال ۱): Protocol/dataclass رسمی پروفایل + serve/publish به‌عنوان داده، یا تک‌پروفایل و حذف ادعا از داک.
 
-- [ ] **T7.5 — determinism واقعی program.json**
+- [x] **T7.5 — determinism واقعی program.json** `Issue #19` (PR #37)
   مدرک: `compiler_engine.py:8-10` ادعای byte-identical vs `:1767,:1792` — `compiled_at/checked_at` با زمان محلی؛ تست ماسک: بدون این دو، خروجی بایت‌یکسان (zone-1 C2).
   شرح: timestampها به سایدکار یا حذف؛ گردش‌کار diff-based که داک بر آن استوار است کاربردی می‌شود.
 
