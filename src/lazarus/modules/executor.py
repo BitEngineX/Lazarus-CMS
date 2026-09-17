@@ -40,6 +40,7 @@ build, this is not a nicety.
 from __future__ import annotations
 
 import ast
+import builtins
 import json
 import os
 import re
@@ -64,6 +65,12 @@ SKIPPED = "skipped"
 # "failed, recorded, not spent on again". Two matches the per-file cap the
 # repair pass uses for the same reason.
 MAX_ATTEMPTS = 2
+
+# Names every module may load without binding: the stdlib builtins, plus the
+# dunder module-globals (`__name__`, `__file__`, ...) a generated `app.py`
+# legitimately reads. A name outside this set used at module level is the
+# class B bug -- visible only at the first import, after the whole build.
+_BUILTINS = frozenset(dir(builtins))
 
 
 class ExecutionError(RuntimeError):
@@ -723,7 +730,9 @@ class Executor:
             missing = _missing_local_imports(path, content, self.editor, pkg)
             missing_names = _missing_local_names(
                 path, content, self.editor, pkg)
-            combine = missing + missing_names
+            # The class B gate: a module-level load of a name nothing binds.
+            module_ghosts = _undefined_module_names(path, content)
+            combine = missing + missing_names + module_ghosts
             if combine:
                 # Increment attempts when flipping from DONE (new attempt),
                 # or when re-checking a file that previously failed the gate
@@ -976,6 +985,55 @@ def _missing_local_names(relative: str, content: str, editor,
                     or editor.exists(sub + "/__init__.py")):
                 continue
             missing.append(f"{alias.name} (from {module})")
+    return missing
+
+
+def _undefined_module_names(ext: str, code: str) -> list[str]:
+    """
+    Names *used* by module-level statements that nothing binds at module
+    level -- the class B bug.
+
+    `bp = admin_blueprint` imports nothing, decorates nothing and imports no
+    names, so it passed all three earlier gates and died at the first import
+    of the file -- which import_check only reaches after the whole build is
+    paid for. This is `_undefined_decorators` without the decorator
+    restriction: every name a module-level statement *loads* must be bound
+    somewhere at module scope (or be a builtin/dunder). Function and class
+    bodies are not executed at import and stay out of scope.
+    """
+    if ext not in (".py", ".pyi"):
+        return []
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []  # the parse gate already owns this file
+    bound = _module_level_binds(tree)
+    if "*" in bound:
+        return []  # a star-import can bind anything; do not guess
+
+    missing: list[str] = []
+
+    def loads(node) -> None:
+        for child in ast.walk(node):
+            if (isinstance(child, ast.Name)
+                    and isinstance(child.ctx, ast.Load)):
+                yield child
+
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef,
+                            ast.ClassDef)):
+            # A def/class statement runs at import, but only its decorators
+            # and defaults do -- the decorator gate owns those.
+            continue
+        seen: set[str] = set()
+        for name in loads(stmt):
+            if name.id in seen:
+                continue
+            seen.add(name.id)
+            if (name.id in bound or name.id in _BUILTINS
+                    or (name.id.startswith("__") and name.id.endswith("__"))):
+                continue
+            missing.append(f"{name.id} (undefined at module level)")
     return missing
 
 

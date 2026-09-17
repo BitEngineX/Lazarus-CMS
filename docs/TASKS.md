@@ -129,7 +129,7 @@
   مدرک: `executor.py:757-809` — plain `import x.y` هیچ‌جا چک نمی‌شود + فایل ریشه‌ای کل گیت مطلق را skip می‌کند • `executor.py:845-883` — false positive برای `from package import submodule` • `executor.py:265-306` — نام bind‌شده در بدنهٔ تابع به‌عنوان دکوراتور پذیرفته می‌شود (zone-3 C2؛ probe T1-T4).
   شرح: الگوی `^\s*import\s+X(\.Y)+` به اسکن اضافه شود؛ ریشهٔ package از writes پروفایل؛ پذیرش alias وقتی `editor.exists(target + ".py")`؛ decorator rootها فقط از bindهای سطح ماژول. هر پچ <۱۰ خط.
 
-- [ ] **T4.2 — گریت سطح-ماژول (کلاس B)**
+- [x] **T4.2 — گریت سطح-ماژول (کلاس B)** (#34)
   مدرک: `bp = admin_blueprint` در سطح ماژول از هر سه گیت رد می‌شود — فقط بعد از پایان build با import_check دیده می‌شود (zone-3-crosscheck C2، probe 1).
   شرح: نام‌های `ast.Name(Store)` سطح ماژول با boundها مقایسه شوند (همان منطق `_undefined_decorators` بدون قید دکوراتور) — ارزان و در لحظهٔ نوشتن فایل.
 
