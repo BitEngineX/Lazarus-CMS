@@ -332,7 +332,10 @@ def test_admin_activity_says_only_what_is_known(auth_client):
 
 def test_packaged_version_matches_the_module():
     """pyproject declares the version dynamically, so it cannot drift."""
-    import tomllib
+    try:
+        import tomllib  # Python 3.11+
+    except ModuleNotFoundError:  # Python 3.10
+        import tomli as tomllib
     from pathlib import Path
 
     import lazarus
