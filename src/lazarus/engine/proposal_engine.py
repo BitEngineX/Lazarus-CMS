@@ -53,9 +53,28 @@ STAGE_COUNT = 5
 MIN_ANSWER_CHARS = 60
 
 
+# ══════════════════════════════════════════════════════════════════════
+#  Storage
+# ══════════════════════════════════════════════════════════════════════
+
+
 def blank_proposal() -> dict:
     with open(BLANK_PATH, "r", encoding="utf-8") as fh:
         return json.load(fh)
+
+
+def _keep_broken_copy(path: str) -> None:
+    """A corrupt proposal is the user's document until proven otherwise --
+    answers, confirmed flags, a paid model pass. Keep the bytes readable
+    beside the file, the way `config.py` does, instead of silently
+    overwriting them with the blank template on the next save."""
+    try:
+        with open(path, "r", encoding="utf-8") as src:
+            text = src.read()
+        with open(path + ".broken", "w", encoding="utf-8") as dst:
+            dst.write(text)
+    except OSError:
+        pass
 
 
 def load_proposal(path: str = PROPOSAL_PATH) -> dict:
@@ -63,10 +82,14 @@ def load_proposal(path: str = PROPOSAL_PATH) -> dict:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except FileNotFoundError:
+        return blank_proposal()
+    except (json.JSONDecodeError, OSError):
+        _keep_broken_copy(path)
         return blank_proposal()
 
     if not isinstance(data, dict) or "project_proposal" not in data:
+        _keep_broken_copy(path)
         return blank_proposal()
 
     # Upgrade schema v1 files (no ids, no issues) in place.

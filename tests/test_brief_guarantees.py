@@ -22,25 +22,75 @@ from lazarus.engine import proposal_engine as pe
 
 
 # ══════════════════════════════════════════════════════════════════════
-#  Language
+#  Language — the real `build_brief`, with only the model call faked out
 # ══════════════════════════════════════════════════════════════════════
 
-def test_script_detection_overrides_the_models_guess():
-    brief = pe._BRIEF_KEYS.copy()
-    brief["content_language"] = "English"
-    brief["ui_language"] = ""
-    brief["ui_direction"] = "ltr"
-    brief["stack"] = {}
+def _reply_with(**overrides) -> dict:
+    """A model answer shaped the way the prompt asks, with named slots swapped."""
+    reply = {"project_name": "My Blog", "project_type": "blog",
+             "content_language": "English", "ui_language": "English",
+             "ui_direction": "ltr", "stack": {}}
+    reply.update(overrides)
+    return reply
 
-    # The same shape `build_brief` applies after reading the reply.
-    brief["content_language"] = "Persian"
-    if not str(brief.get("ui_language") or "").strip():
-        brief["ui_language"] = "Persian"
-    brief["ui_direction"] = "rtl"
+
+def _brief_with_reply(monkeypatch, reply: dict, *, language: str = "") -> dict:
+    """Run the production `build_brief` against a scripted model reply."""
+    monkeypatch.setattr(pe, "ask_json", lambda *a, **k: dict(reply))
+    return pe.build_brief("یه وب‌لاگ شخصی می‌خواهم", language=language)
+
+
+def test_script_detection_overrides_the_models_guess(monkeypatch):
+    """
+    The expensive failure this file guards: a short Persian brief was labelled
+    `content_language: English` by the model, and because every one of the
+    fifty-eight later sections is written in that language, one wrong field
+    turned an entire proposal -- and the delivered site's copy -- into the
+    wrong language. Intake's script detection must beat the model's
+    self-report, inside the real `build_brief`.
+    """
+    brief = _brief_with_reply(
+        monkeypatch,
+        _reply_with(content_language="English", ui_language="",
+                    ui_direction="ltr"),
+        language="Persian")
 
     assert brief["content_language"] == "Persian"
-    assert brief["ui_language"] == "Persian"
+    assert brief["ui_language"] == "Persian"   # empty slot filled from detection
     assert brief["ui_direction"] == "rtl"
+
+
+def test_arabic_detection_also_flips_the_direction(monkeypatch):
+    """Arabic is the other script in the rtl pair; the model said ltr here."""
+    brief = _brief_with_reply(
+        monkeypatch, _reply_with(ui_direction="ltr"), language="Arabic")
+
+    assert brief["content_language"] == "Arabic"
+    assert brief["ui_direction"] == "rtl"
+
+
+def test_a_ui_language_the_model_did_fill_is_not_clobbered(monkeypatch):
+    """
+    Detection owns `content_language`, not the whole brief: an explicit
+    `ui_language` from the model survives. The direction still follows the
+    client's language -- that coupling is the documented guarantee.
+    """
+    brief = _brief_with_reply(
+        monkeypatch, _reply_with(ui_language="German"), language="Persian")
+
+    assert brief["content_language"] == "Persian"
+    assert brief["ui_language"] == "German"
+    assert brief["ui_direction"] == "rtl"
+
+
+def test_without_detection_the_models_answer_stands(monkeypatch):
+    """No script detection -> no override; the model's fields survive as-is."""
+    brief = _brief_with_reply(
+        monkeypatch, _reply_with(content_language="English",
+                                 ui_direction="ltr"))
+
+    assert brief["content_language"] == "English"
+    assert brief["ui_direction"] == "ltr"
 
 
 # ══════════════════════════════════════════════════════════════════════

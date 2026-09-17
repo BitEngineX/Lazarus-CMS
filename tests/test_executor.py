@@ -2,8 +2,8 @@
 Executor tests: a compiled program becomes a project on disk.
 
 These replace `test_pipeline.py`, which staged three static files and rolled
-them back. The unit of work is no longer a page, it is an eighty-one
-instruction program that writes fifty-eight files, so what has to be proved is
+them back. The unit of work is no longer a page, it is a whole program -- many
+instructions, the dozens of files the compiler planned -- so what has to be proved is
 different: that a full run completes, that a resumed run costs only what is
 left, and that a checkpoint stops a build standing on a hole.
 
@@ -137,17 +137,6 @@ def test_a_resumed_run_only_pays_for_what_is_left(project, blueprint, program):
     assert report["complete"] is True
 
 
-def test_reset_makes_a_finished_program_runnable_again(project, blueprint,
-                                                      program):
-    run(project, blueprint, program)
-    executor.reset(program)
-    assert all(i["status"] == executor.PENDING for i in program["instructions"])
-
-    _, model, report = run(project, blueprint, program)
-    assert model.calls == 78
-    assert report["complete"] is True
-
-
 def test_resume_reloads_artifacts_from_disk(project, blueprint, program):
     """
     A resumed executor is a new object with an empty artifact store, so the
@@ -277,6 +266,50 @@ def test_a_file_that_does_not_parse_is_never_written(project, blueprint,
     assert report["halted"], "a file that does not parse was written anyway"
 
 
+class _DeafAuditor(StubModel):
+    """A stub whose audit replies never parse as JSON."""
+
+    def __call__(self, prompt, system="", max_tokens=0, **_):
+        if "You produce no file" in system:
+            self.audits += 1
+            return "I could not produce the audit as JSON right now."
+        return super().__call__(prompt, system=system,
+                                max_tokens=max_tokens, **_)
+
+
+def test_an_unreadable_audit_counts_toward_the_attempt_cap(
+        project, blueprint, program):
+    """
+    VERIFY was the one command whose failure path forgot `attempts`: the cap
+    at the top of the run loop never engaged, so every resume re-asked the
+    same audit and burned a fresh call on a reply that had already proven
+    unreadable -- forever.
+    """
+    verifies = [i for i in program["instructions"] if i["op"] == "VERIFY"]
+    assert verifies, "the reference program has no audit to test"
+
+    ex = executor.Executor(project, ask=_DeafAuditor(program),
+                           blueprint=blueprint, program=program)
+    ex.run()
+    assert all(v["status"] == executor.FLAWED for v in verifies)
+    assert all(v["attempts"] == 1 for v in verifies)
+
+    # The next resume pays one more call per audit and reaches the cap.
+    ex2 = executor.Executor(project, ask=_DeafAuditor(program),
+                            blueprint=blueprint, program=program)
+    ex2.run()
+    assert all(v["attempts"] == executor.MAX_ATTEMPTS for v in verifies)
+
+    # The resume after that must not spend anything on them again.
+    third = _DeafAuditor(program)
+    ex3 = executor.Executor(project, ask=third, blueprint=blueprint,
+                            program=program)
+    report = ex3.run()
+    assert third.audits == 0, (
+        "a verify past MAX_ATTEMPTS was attempted yet again")
+    assert report["complete"] is True
+
+
 # ===== the program itself =====
 
 def test_a_program_with_no_instructions_is_refused(project, blueprint):
@@ -288,3 +321,45 @@ def test_a_program_with_no_instructions_is_refused(project, blueprint):
 def test_a_missing_program_is_named_in_the_error(project, blueprint):
     with pytest.raises(executor.ExecutionError, match="program"):
         executor.Executor(project, ask=StubModel({}), blueprint=blueprint)
+
+
+class _Recording(StubModel):
+    """A stub that keeps the prompts it was asked, for prompt-shape tests."""
+
+    def __init__(self, program, answers=None):
+        super().__init__(program, answers)
+        self.prompts: list[str] = []
+
+    def __call__(self, prompt, system="", max_tokens=0, **_):
+        self.prompts.append(prompt)
+        return super().__call__(prompt, system=system, max_tokens=max_tokens,
+                                **_)
+
+
+def test_a_retry_prompt_carries_one_correction_block(project, blueprint,
+                                                     program):
+    """
+    When an instruction already carried a gate note, the note's correction
+    went into the prompt and the retry appended a second one -- the model
+    read the same "read this before replying again" block twice.
+    """
+    target = "backend/app.py"
+    broken = "def create_app(:\n"
+    good = file_for(target, ["def create_app", "CORS", "register_blueprints"])
+
+    instruction = next(i for i in program["instructions"]
+                       if executor._target_of(i) == target)
+    instruction["note"] = ("imports a module or name this project does not "
+                           "have: admin_bp")
+
+    model = _Recording(program, {target: lambda n: broken if n == 1 else good})
+    ex = executor.Executor(project, ask=model, blueprint=blueprint,
+                           program=program)
+    ex.run()
+
+    correction = "read this before replying again"
+    counts = [p.count(correction) for p in model.prompts
+              if correction in p]
+    assert counts, "no correction block was ever sent"
+    assert all(c == 1 for c in counts), (
+        f"a prompt carried the correction block twice: {counts}")

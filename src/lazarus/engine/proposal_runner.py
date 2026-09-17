@@ -12,8 +12,9 @@ import os
 import sys
 import time
 
-# The Windows console defaults to cp1252 and dies on Persian output; the
-# shared helper forces UTF-8 before anything prints.
+# Without this the Windows console raises UnicodeEncodeError as soon as a
+# Persian or Arabic proposal is printed; the shared helper (T7.3) covers
+# both stdout and stderr.
 from . import lib
 
 lib.utf8_console()
@@ -131,14 +132,10 @@ def end_conversation(memory: dict, summarize: bool = True) -> None:
 #  Intent detection
 # ══════════════════════════════════════════════════════════════════════
 
-_YES = {
-    "y", "yes", "yeah", "yep", "yup", "ok", "okay", "sure", "correct",
-    "right", "good", "great", "perfect", "confirm", "confirmed", "approve",
-    "approved", "fine", "done",
-    "بله", "بلی", "آره", "اره", "تایید", "تأیید", "تاييد", "درسته",
-    "درست است", "خوبه", "خوب است", "عالیه", "عالی", "باشه", "موافقم",
-    "قبول", "اوکی", "حله", "نعم", "تمام",
-}
+# The canonical verdict set (T7.2) -- the CLI used to carry a
+# 39-word copy that did not know the words the prompts teach.
+from .gates_vocabulary import YES as _YES
+
 _QUIT = {"quit", "exit", "q", "cancel", "خروج", "بی‌خیال", "بیخیال", "لغو"}
 
 

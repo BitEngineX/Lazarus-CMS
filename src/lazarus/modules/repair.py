@@ -71,6 +71,13 @@ _SEVERITY_ORDER = ("critical", "blocker", "high", "error", "warning")
 # them: the launcher is written by Lazarus, and the frozen design tokens are
 # the whole mechanism protecting the look of the site.
 
+# How much of a file fits in the fix prompt. Everything past this used to be
+# sliced off the END of the file silently -- the model saw a file with no
+# bottom and rewrote it that way, so the repair itself deleted half the
+# module. Larger files now get a window around the frame the traceback names.
+_MAX_VISIBLE_CHARS = 12_000
+_VISIBLE_WINDOW_LINES = 400
+
 # A traceback line: File "/abs/path/backend/routes/auth.py", line 3, in <module>
 _FRAME = re.compile(r'File "([^"]+)", line (\d+)')
 
@@ -156,7 +163,11 @@ class Repair:
     def _save_state(self) -> None:
         try:
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
-            self._state_path.write_text(json.dumps({
+            # A half-written state file is worse than a missing one: the
+            # loader silently drops unreadable state, so a crash mid-write
+            # would quietly erase every retirement counter. Same temp +
+            # os.replace contract as every other state file.
+            lib.atomic_write(str(self._state_path), json.dumps({
                 "attempts": self.attempts, "fixed": sorted(self.fixed)}))
         except OSError:
             pass
@@ -180,11 +191,14 @@ class Repair:
         `check` is any callable returning a `toolchain.Step`: the import smoke
         test, a pip install, a frontend build. Each failure is read for the
         file it is about, that file is rewritten, and `check` runs again --
-        against reality, not against an assertion list.
+        against reality, not against an assertion list. The outcome carries
+        the final `step` the loop saw, so a caller does not pay for one more
+        full check just to learn what this loop already knows.
         """
         step = check()
         if step.ok:
-            return {"ok": True, "rounds": 0, "fixed": [], "reason": ""}
+            return {"ok": True, "rounds": 0, "fixed": [], "reason": "",
+                    "step": step}
 
         for attempt in range(1, rounds + 1):
             target = self._blame(step.detail)
@@ -192,22 +206,25 @@ class Repair:
                 self._log("  the failure does not name a file in this project, "
                           "so there is nothing to repair automatically")
                 return {"ok": False, "rounds": attempt - 1,
-                        "fixed": list(self.fixed), "reason": step.detail}
+                        "fixed": list(self.fixed), "reason": step.detail,
+                        "step": step}
 
             self._step(f"repair {attempt}/{rounds}: {target}")
             if not self._rewrite(target, step.detail):
                 return {"ok": False, "rounds": attempt - 1,
-                        "fixed": list(self.fixed), "reason": step.detail}
+                        "fixed": list(self.fixed), "reason": step.detail,
+                        "step": step}
 
             step = check()
             if step.ok:
                 self._log(f"  fixed after {attempt} round(s): "
                           + ", ".join(self.fixed))
                 return {"ok": True, "rounds": attempt,
-                        "fixed": list(self.fixed), "reason": ""}
+                        "fixed": list(self.fixed), "reason": "",
+                        "step": step}
 
         return {"ok": False, "rounds": rounds, "fixed": list(self.fixed),
-                "reason": step.detail}
+                "reason": step.detail, "step": step}
 
     def from_todo(self, program: dict, *, limit: int = MAX_FROM_TODO) -> dict:
         """
@@ -355,11 +372,42 @@ class Repair:
 
     # ===== writing the fix =====
 
+    def _visible_code(self, relative: str, current: str, error: str) -> str:
+        """
+        What the model may see of a file that does not fit the prompt.
+
+        The old slice was `current[:12000]`: the model saw the head of a
+        large file, its rewrite came back without the bottom half, and the
+        repair itself deleted the rest of the module. When the file does not
+        fit, show a window around the traceback frame that names it instead;
+        with no frame to anchor on, decline rather than let a truncated view
+        author the whole file.
+        """
+        if len(current) <= _MAX_VISIBLE_CHARS:
+            return current
+        line_no = None
+        for frame in _FRAME.finditer(error):
+            if frame.group(1).replace("\\", "/").endswith(relative):
+                line_no = int(frame.group(2))
+                break
+        if line_no is None:
+            self._log(f"  {relative} is over the prompt budget and the "
+                      "failure does not name a line in it; declining")
+            return ""
+        lines = current.splitlines(keepends=True)
+        half = _VISIBLE_WINDOW_LINES // 2
+        start = max(0, line_no - 1 - half)
+        window = "".join(lines[start:start + _VISIBLE_WINDOW_LINES])
+        return window[:_MAX_VISIBLE_CHARS]
+
     def _rewrite(self, relative: str, error: str) -> bool:
         from .executor import check_file, extract_code
 
         current = self.editor.read_or_none(relative)
         if current is None:
+            return False
+        visible = self._visible_code(relative, current, error)
+        if not visible:
             return False
 
         # The file's original instruction carries the assertions that made it
@@ -377,7 +425,7 @@ class Repair:
                 return False
             self.calls_left -= 1
             prompt = _FIX_PROMPT.format(
-                error=error[-3000:], path=relative, code=current[:12000],
+                error=error[-3000:], path=relative, code=visible,
                 context=self._context_for(error, relative))
             try:
                 reply = self.ask(

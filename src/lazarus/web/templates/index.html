@@ -5,7 +5,15 @@
 {% if sites %}
 <div style="padding:0;">
     {% for site in sites %}
-    <iframe src="{{ url_for('preview', filename=site.file) }}" style="width:100%;height:calc(100vh - 56px);border:none;border-radius:12px;"></iframe>
+    <div style="text-align:center;padding:60px 20px;">
+        <h2 style="margin-bottom:8px;">{{ site.name }}</h2>
+        <p style="color:#a1a1aa;font-size:14px;margin-bottom:16px;">A generated site is served from its own origin, separate from the admin panel.</p>
+        {% if output_url %}
+        <a href="{{ output_url }}preview/{{ site.file }}" target="_blank" rel="noopener" style="display:inline-block;padding:10px 24px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#4338ca);color:#fff;text-decoration:none;font-weight:600;">Open site ↗</a>
+        {% else %}
+        <p style="color:#ef4444;font-size:13px;">The output server is not running — restart Lazarus to reach this site.</p>
+        {% endif %}
+    </div>
     {% endfor %}
 </div>
 {% else %}

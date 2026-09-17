@@ -19,7 +19,7 @@ Classification therefore happens in one state only. In `idle`,
 "تو کی هستی", thanks -- is answered from `intake.canned()` with **no API call
 at all**. In the review states a local yes/no match is enough.
 
-*Only stable states are written to disk.* A build takes seventy-five calls and
+*Only stable states are written to disk.* A build takes many paid calls and
 a `proposing` state persisted across a crash would leave the conversation
 wedged in a stage no thread is working on. What is running is the job
 registry's business, and `handle()` asks it before doing anything else -- which
@@ -42,66 +42,29 @@ BLUEPRINT_REVIEW = "blueprint_review"
 PROGRAM_REVIEW = "program_review"
 BUILT = "built"
 LIVE = "live"
+# The user said "no" at the install gate: this project is closed. Routing an
+# archived session to `_idle` keeps the honest half of the old behaviour (a
+# new project can be described right here) without the lie of reusing LIVE --
+# a state that means a site is actually serving.
+ARCHIVED = "archived"
 
 # What `/api/chat` puts in "status". The page already branches on "done".
 CHAT = "chat"
 WORKING = "working"
 ERROR = "error"
 
-# How many unclear turns before the nudge stops being gentle. Mirrors the
-# ladder intake uses for the same escalation.
-_LADDER = ["greet", "again", "template", "warn"]
-
-
-def _norm_set(words) -> set[str]:
-    return {n for n in (intake.normalize(w) for w in words) if n}
-
-
-_YES = _norm_set([
-    "بله", "بلی", "آره", "اره", "آری", "اوکی", "باشه", "تایید", "تأیید",
-    "تاییده", "درسته", "درست است", "موافقم", "قبول", "برو", "بریم", "ادامه",
-    "ادامه بده", "ادامه بذه", "ادامه بدهید", "انجام بده", "انجام بذه", "بساز", "شروع کن", "حله", "عالیه", "خوبه",
-    "yes", "yeah", "yep", "yup", "y", "ok", "okay", "sure", "confirm",
-    "confirmed", "approve", "approved", "agreed", "go", "go ahead",
-    "continue", "proceed", "do it", "build it", "lgtm", "looks good",
-    "perfect", "great", "fine",
-    # Install/deploy verbs: at the BUILT gate the natural answer to "shall I
-    # install?" is "نصب کن", not "بله". Without these the message fell through
-    # to _idle and started a whole new proposal -- the user watched an hour of
-    # build work get replaced by "what would you like to build?".
-    "نصب", "نصب کن", "نصبش کن", "نصب کنید", "راه انداز", "راه بنداز",
-    "راه اندازی کن", "اجرا", "اجرا کن", "اجراش کن", "بالا بیار", "دیپلوی",
-    "دیپلوی کن", "منتشر کن", "انتشار",
-    "install", "install it", "deploy", "deploy it", "publish", "run",
-    "run it", "launch", "launch it", "ship it", "set it up",
-])
-
-_NO = _norm_set([
-    "نه", "نخیر", "نه خیر", "خیر", "نمیخوام", "نمی خوام", "لغو", "کنسل",
-    "بیخیال", "بی خیال", "متوقف", "توقف", "نه فعلا",
-    "no", "nope", "nah", "n", "cancel", "stop", "not yet", "abort",
-    "never mind", "nevermind",
-])
-
-_BACK = _norm_set([
-    "برگرد", "برگردیم", "بازگشت", "عقب", "اصلاح", "تغییر", "عوض کن", "ویرایش",
-    "back", "go back", "revise", "change", "edit",
-])
-
-# Words that can ride along with a verdict without changing it. Without these,
-# "yes please" would be read as a revision note.
-#
-# The verbs matter as much as the politeness: "بله تایید میکنم" is three words
-# of pure agreement, and it was being read as a revision because "میکنم" was in
-# neither table. That answer then cost a four-minute proposal rewrite and left
-# the user at the same gate -- a wrong reading here is expensive, not cosmetic.
-_FILLER = _norm_set([
-    "لطفا", "ممنون", "مرسی", "حالا", "خب", "پس", "دیگه", "هست", "است",
-    "میکنم", "می کنم", "میکنیم", "کن", "کنید", "بکن", "رو", "را", "این",
-    "همینه", "همین", "خیلی", "کاملا", "البته",
-    "please", "thanks", "thank you", "then", "now", "it", "is", "this",
-    "that", "all", "very", "totally", "of course", "do", "with",
-])
+# One verdict vocabulary for every gate (T7.2): the web session and the CLI
+# review loop must answer the same word the same way. The "نعم" the Arabic
+# canned prompt teaches is a verdict here now, exactly as it is there.
+from ..engine.gates_vocabulary import (  # noqa: E402
+    BACK as _BACK,
+    lang_key,
+    FILLER as _FILLER,
+    LADDER as _LADDER,
+    NO as _NO,
+    norm_set as _norm_set,
+    YES as _YES,
+)
 
 
 def _matches(message: str, vocabulary: set[str]) -> bool:
@@ -247,8 +210,8 @@ _MESSAGES = {
                          "anyway?"),
         "install_started": "Installing packages and building the project.",
         "install_gate": ("The project is built and waiting to be installed. "
-                         "Say \"install\" to install it, or \"no\" to leave it. "
-                         "Start a new chat for a new project."),
+                         "Say \"install\" to install it, or \"no\" to leave it -- "
+                         "you can describe a new project right here afterwards."),
         "live": "The site is ready. Open /preview/index.html.",
         "live_at": ("The site is up and running at {url} -- the backend and "
                     "the built frontend are served from one origin, so its "
@@ -271,13 +234,10 @@ _MESSAGES["Arabic"] = _MESSAGES["English"]
 
 def _family(language: str) -> str:
     """
-    Which table to answer from.
-
-    Deliberately intake's own mapping rather than a copy: a second copy would
-    silently disagree the first time intake learns a language, and the user
-    would get one stage in Persian and the next in English.
+    Which canned table to answer from. One mapping, shared by every stack
+    that talks to a user -- the same reason the vocabulary is shared.
     """
-    return intake._lang_key(language)
+    return lang_key(language)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -396,6 +356,7 @@ class Session:
             BLUEPRINT_REVIEW: self._review_blueprint,
             PROGRAM_REVIEW: self._review_program,
             BUILT: self._review_built,
+            ARCHIVED: self._idle,
         }.get(self.state, self._idle)
         payload = route(message)
         if payload["status"] != WORKING:
@@ -486,7 +447,9 @@ class Session:
         if _matches(message, _YES) or _contains_install(message):
             return self._start_install()
         if _matches(message, _NO):
-            self.data["state"] = LIVE  # nothing more to offer on this project
+            # Closed, not live: LIVE means a site is serving, and two projects
+            # could not both be that. ARCHIVED still accepts a new brief.
+            self.data["state"] = ARCHIVED
             return self._say(self._text("cancelled"))
         return self._say(self._text("install_gate"))
 
@@ -528,14 +491,24 @@ class Session:
             # the progress bar read it without either side special-casing.
             report = _stage_reporter(job, proposal_engine.STAGE_COUNT)
             path = str(project.proposal_path)
-            if change:
-                proposal = proposal_engine.load_proposal(path)
-                proposal_engine.apply_change(proposal, change, progress=report)
-                proposal_engine.save_proposal(proposal, path)
-            else:
-                proposal = proposal_engine.build_proposal(
-                    description, path=path, progress=report,
-                    language=self.language)
+            try:
+                if change:
+                    proposal = proposal_engine.load_proposal(path)
+                    proposal_engine.apply_change(proposal, change,
+                                                 progress=report)
+                    proposal_engine.save_proposal(proposal, path)
+                else:
+                    proposal = proposal_engine.build_proposal(
+                        description, path=path, progress=report,
+                        language=self.language)
+            except Exception:
+                # Same contract as the blueprint stage: what is on disk is
+                # whatever got built before the raise, and PROPOSAL_REVIEW is
+                # the state whose answer can resume it. Without the settle,
+                # the session stayed wherever it was -- a state no answer
+                # could move, with the failure reported as raw text.
+                self._settle(PROPOSAL_REVIEW)
+                raise
             name = (proposal.get("project_brief") or {}).get("project_name")
             if name:
                 project.set_name(name)
@@ -558,9 +531,7 @@ class Session:
         blocked = self._ready()
         if blocked:
             return self._say(blocked, ERROR)
-        self.data.setdefault("notes", []).append(message)
-        self.data["description"] = (self.data.get("description", "")
-                                    + " " + message).strip()
+        _append_revision(self.data, message)
         self.save()
         return self._run_proposal(self._text("revising"), change=message)
 
@@ -884,6 +855,27 @@ def _stage_reporter(job, total: int):
     return report
 
 
+# How much revision history rides along in `description` and `notes`. Both
+# are injected into later prompts (the brief, the repair pass), so an
+# unbounded revision list made every future call pay for an ever-growing
+# transcript of "change the colour" notes.
+_MAX_NOTES = 10
+_MAX_DESCRIPTION_CHARS = 4000
+
+
+def _append_revision(data: dict, note: str) -> None:
+    """Record one revision request, bounded: the newest notes and a
+    description that cannot grow past the prompt budget."""
+    note = note.strip()
+    if not note:
+        return
+    notes = data.setdefault("notes", [])
+    notes.append(note)
+    del notes[:-_MAX_NOTES]
+    description = (data.get("description", "") + " " + note).strip()
+    data["description"] = description[-_MAX_DESCRIPTION_CHARS:]
+
+
 # ══════════════════════════════════════════════════════════════════════
 #  Summaries -- what a stage produced, small enough to read in a chat
 # ══════════════════════════════════════════════════════════════════════
@@ -898,9 +890,17 @@ def _describe_proposal(proposal: dict) -> str:
     lines = [f"**{brief.get('project_name') or '—'}**",
              f"• {brief.get('project_type') or '—'}"
              f" · {brief.get('content_language') or '—'}"]
-    goal = (brief.get("core_goal") or brief.get("goal") or "").strip()
-    if goal:
-        lines.append(f"• {goal[:200]}")
+    one_liner = str(brief.get("one_liner") or "").strip()
+    if one_liner:
+        lines.append(f"• {one_liner[:200]}")
+    for feature in (brief.get("core_features") or [])[:4]:
+        lines.append(f"• {feature}")
+    items = list(proposal_engine.iter_items(proposal)) \
+        if "project_proposal" in proposal else []
+    failed = sum(1 for _, item in items if item.get("sufficient") is False)
+    if items and failed:
+        lines.append(f"• {failed}/{len(items)} answers failed the "
+                     "quality gates and were rewritten")
     status = audit.get("status")
     if status:
         clashes = len(audit.get("contradictions") or [])

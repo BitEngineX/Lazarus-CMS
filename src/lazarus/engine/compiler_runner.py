@@ -237,7 +237,9 @@ def main() -> None:
                         choices=profiles.available(),
                         help="target stack profile")
     parser.add_argument("--lenient", action="store_true",
-                        help="write the program even when validation fails")
+                        help="compile even when the blueprint's own recorded "
+                             "validation reports errors; they will surface in "
+                             "the generated code instead of here")
     parser.add_argument("--disassemble", action="store_true",
                         help="print the saved program as a call list and exit")
     parser.add_argument("--verbose", action="store_true",

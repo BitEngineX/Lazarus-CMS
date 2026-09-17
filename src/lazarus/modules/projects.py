@@ -187,22 +187,6 @@ def load(config, slug: str) -> Project | None:
     return project if project.exists() else None
 
 
-def listing(config) -> list[Project]:
-    """Every project, newest first."""
-    base = projects_dir(config)
-    if not base.is_dir():
-        return []
-    found = []
-    for entry in sorted(base.iterdir()):
-        if not entry.is_dir():
-            continue
-        project = Project(entry)
-        if project.exists():
-            found.append(project)
-    found.sort(key=lambda p: p._read_meta().get("created", 0), reverse=True)
-    return found
-
-
 def set_current(config, project: Project) -> None:
     """
     Remember which project the chat is talking about.
