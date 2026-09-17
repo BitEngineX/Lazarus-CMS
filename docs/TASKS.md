@@ -245,7 +245,7 @@
   مدرک: لایهٔ reversibility صفر فراخوانندهٔ محصولی در حالی که journal+backup روی هر write پرداخت می‌شود (`editor.py:19-21,350-432,228-254`) (zone-3-crosscheck C2) • `_check_room` O(N²) تا MAX_FILES=2000 (`editor.py:285-286,200-209`) (zone-3 C3).
   شرح: یا مصرف واقعی (rollback تا `mark()` هنگام halted در Executor.run) یا حذف undo/rollback/mark/revert_to/delete و ماندن journal به‌عنوان ledger (پیوست ج سؤال ۲۶)؛ شمارندهٔ فایل کش شود.
 
-- [ ] **T7.11 — session و حلقهٔ محصول**
+- [x] **T7.11 — session و حلقهٔ محصول** (#47)
   مدرک: `_describe_proposal` کلید مرده `core_goal` می‌خواند و `one_liner/core_features`/گیت‌های ناموفق را نشان نمی‌دهد (`session.py:895-909` vs `proposal_engine.py:339-358`) (zone-3 C2 + zone-3-crosscheck C3) • شکست proposal بدون گره و resume-hint (`session.py:536-538` vs الگوی blueprint `:603-613`) (zone-3-crosscheck C2) • «نه» در گیت install → LIVE دوگانه (`session.py:489`) و پیام install_gate خلاف رفتار (`:249-251` vs `:488-490`) • notes بی‌سقف در description (`session.py:562-563`) • `load_proposal` روی JSON خراب بی‌صدا blank (`proposal_engine.py:82-91`) • double-fetch و `_CORRECTION` دوتر (`executor.py:424+429,522-529+536-546`) (zone-3 C3).
   شرح: خلاصهٔ پروپوزال = one_liner + ۴ feature + «X/58 پاس ناموفق گیت»؛ catch الگوی blueprint برای proposal؛ state سوم (ARCHIVED)؛ سقف notes؛ backup `.broken` مثل config؛ پاک‌سازی fetch.
 

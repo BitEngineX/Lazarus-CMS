@@ -42,6 +42,11 @@ BLUEPRINT_REVIEW = "blueprint_review"
 PROGRAM_REVIEW = "program_review"
 BUILT = "built"
 LIVE = "live"
+# The user said "no" at the install gate: this project is closed. Routing an
+# archived session to `_idle` keeps the honest half of the old behaviour (a
+# new project can be described right here) without the lie of reusing LIVE --
+# a state that means a site is actually serving.
+ARCHIVED = "archived"
 
 # What `/api/chat` puts in "status". The page already branches on "done".
 CHAT = "chat"
@@ -247,8 +252,8 @@ _MESSAGES = {
                          "anyway?"),
         "install_started": "Installing packages and building the project.",
         "install_gate": ("The project is built and waiting to be installed. "
-                         "Say \"install\" to install it, or \"no\" to leave it. "
-                         "Start a new chat for a new project."),
+                         "Say \"install\" to install it, or \"no\" to leave it -- "
+                         "you can describe a new project right here afterwards."),
         "live": "The site is ready. Open /preview/index.html.",
         "live_at": ("The site is up and running at {url} -- the backend and "
                     "the built frontend are served from one origin, so its "
@@ -396,6 +401,7 @@ class Session:
             BLUEPRINT_REVIEW: self._review_blueprint,
             PROGRAM_REVIEW: self._review_program,
             BUILT: self._review_built,
+            ARCHIVED: self._idle,
         }.get(self.state, self._idle)
         payload = route(message)
         if payload["status"] != WORKING:
@@ -486,7 +492,9 @@ class Session:
         if _matches(message, _YES) or _contains_install(message):
             return self._start_install()
         if _matches(message, _NO):
-            self.data["state"] = LIVE  # nothing more to offer on this project
+            # Closed, not live: LIVE means a site is serving, and two projects
+            # could not both be that. ARCHIVED still accepts a new brief.
+            self.data["state"] = ARCHIVED
             return self._say(self._text("cancelled"))
         return self._say(self._text("install_gate"))
 
@@ -528,14 +536,24 @@ class Session:
             # the progress bar read it without either side special-casing.
             report = _stage_reporter(job, proposal_engine.STAGE_COUNT)
             path = str(project.proposal_path)
-            if change:
-                proposal = proposal_engine.load_proposal(path)
-                proposal_engine.apply_change(proposal, change, progress=report)
-                proposal_engine.save_proposal(proposal, path)
-            else:
-                proposal = proposal_engine.build_proposal(
-                    description, path=path, progress=report,
-                    language=self.language)
+            try:
+                if change:
+                    proposal = proposal_engine.load_proposal(path)
+                    proposal_engine.apply_change(proposal, change,
+                                                 progress=report)
+                    proposal_engine.save_proposal(proposal, path)
+                else:
+                    proposal = proposal_engine.build_proposal(
+                        description, path=path, progress=report,
+                        language=self.language)
+            except Exception:
+                # Same contract as the blueprint stage: what is on disk is
+                # whatever got built before the raise, and PROPOSAL_REVIEW is
+                # the state whose answer can resume it. Without the settle,
+                # the session stayed wherever it was -- a state no answer
+                # could move, with the failure reported as raw text.
+                self._settle(PROPOSAL_REVIEW)
+                raise
             name = (proposal.get("project_brief") or {}).get("project_name")
             if name:
                 project.set_name(name)
@@ -558,9 +576,7 @@ class Session:
         blocked = self._ready()
         if blocked:
             return self._say(blocked, ERROR)
-        self.data.setdefault("notes", []).append(message)
-        self.data["description"] = (self.data.get("description", "")
-                                    + " " + message).strip()
+        _append_revision(self.data, message)
         self.save()
         return self._run_proposal(self._text("revising"), change=message)
 
@@ -884,6 +900,27 @@ def _stage_reporter(job, total: int):
     return report
 
 
+# How much revision history rides along in `description` and `notes`. Both
+# are injected into later prompts (the brief, the repair pass), so an
+# unbounded revision list made every future call pay for an ever-growing
+# transcript of "change the colour" notes.
+_MAX_NOTES = 10
+_MAX_DESCRIPTION_CHARS = 4000
+
+
+def _append_revision(data: dict, note: str) -> None:
+    """Record one revision request, bounded: the newest notes and a
+    description that cannot grow past the prompt budget."""
+    note = note.strip()
+    if not note:
+        return
+    notes = data.setdefault("notes", [])
+    notes.append(note)
+    del notes[:-_MAX_NOTES]
+    description = (data.get("description", "") + " " + note).strip()
+    data["description"] = description[-_MAX_DESCRIPTION_CHARS:]
+
+
 # ══════════════════════════════════════════════════════════════════════
 #  Summaries -- what a stage produced, small enough to read in a chat
 # ══════════════════════════════════════════════════════════════════════
@@ -898,9 +935,17 @@ def _describe_proposal(proposal: dict) -> str:
     lines = [f"**{brief.get('project_name') or '—'}**",
              f"• {brief.get('project_type') or '—'}"
              f" · {brief.get('content_language') or '—'}"]
-    goal = (brief.get("core_goal") or brief.get("goal") or "").strip()
-    if goal:
-        lines.append(f"• {goal[:200]}")
+    one_liner = str(brief.get("one_liner") or "").strip()
+    if one_liner:
+        lines.append(f"• {one_liner[:200]}")
+    for feature in (brief.get("core_features") or [])[:4]:
+        lines.append(f"• {feature}")
+    items = list(proposal_engine.iter_items(proposal)) \
+        if "project_proposal" in proposal else []
+    failed = sum(1 for _, item in items if item.get("sufficient") is False)
+    if items and failed:
+        lines.append(f"• {failed}/{len(items)} answers failed the "
+                     "quality gates and were rewritten")
     status = audit.get("status")
     if status:
         clashes = len(audit.get("contradictions") or [])
