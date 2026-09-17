@@ -78,7 +78,7 @@
   مدرک: `test_runner.py` (۲۲۱ چک آفلاین) صفر فراخواننده در src/tests/CI/pyproject/README (zone-2 C2) • `rg "validate\(" tests/` = ۰ (zone-2-crosscheck C2) • `.github/workflows/ci.yml:24` فقط `pytest -q`.
   شرح: یک step در CI (`python -m lazarus.engine.test_runner --offline`) + فایل `tests/test_engine_selftest.py` برای ۶ تابع offline؛ خنثی‌کردن تقارن فریبندهٔ «۲۲۱==۲۲۱». تصمیم SCENARIOS شبانه (پیوست ج سؤال ۶).
 
-- [ ] **T2.2 — بازنویسی تنها تسولوژی suite**
+- [x] **T2.2 — بازنویسی تنها تسولوژی suite** `Issue #14` (PR #26)
   مدرک: `test_brief_guarantees.py:28-43` — هیچ کد محصولی صدا نمی‌زند، به انتساب‌های خودش assert می‌زند (zone-4 C2 + zone-4-crosscheck C3).
   شرح: تست باید `build_brief`/`_bind_stack_to_profile` واقعی را با reply جعلی صدا بزند (الگوی ۵ تست واقعیِ دیگرِ همان فایل).
 
