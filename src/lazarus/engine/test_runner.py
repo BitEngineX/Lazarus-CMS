@@ -29,6 +29,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import time
 
 # The Windows console defaults to cp1252, which raises UnicodeEncodeError the
@@ -40,8 +41,10 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, OSError):
         pass
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-OUTPUT_DIR = os.path.join(SCRIPT_DIR, "test_output")
+# Scratch space for the harness's artifacts. It used to live next to this
+# file -- inside the package -- so a run littered src/, and installed, wrote
+# into site-packages. The tempdir is outside both worlds.
+OUTPUT_DIR = os.path.join(tempfile.gettempdir(), "lazarus_engine_test_output")
 
 results: list[tuple[str, bool, str]] = []
 
@@ -1105,7 +1108,7 @@ def test_editor_offline() -> None:
 
     from .editor import MAX_FILE_BYTES, Editor, EditorError
 
-    root = os.path.join(SCRIPT_DIR, "test_output", "editor_checks")
+    root = os.path.join(OUTPUT_DIR, "editor_checks")
     shutil.rmtree(root, ignore_errors=True)
     editor = Editor(root)
 
@@ -1478,14 +1481,9 @@ SCENARIOS = [
 ]
 
 
-def _script_share(text: str) -> float:
-    arabic = sum(1 for c in text if "\u0600" <= c <= "\u06ff")
-    latin = sum(1 for c in text if c.isascii() and c.isalpha())
-    return arabic / (arabic + latin) if (arabic + latin) else 0.0
-
-
 def run_scenario(number: int, label: str, description: str, expected_language: str) -> dict:
     from .proposal_engine import (
+        _script_ratio as _script_share,
         blank_proposal, build_proposal, count_questions, count_unanswered,
         gate_answer, iter_items, load_proposal, quality_report,
     )
@@ -1600,7 +1598,10 @@ def run_scenario(number: int, label: str, description: str, expected_language: s
     record(f"S{number} reload preserves every answer",
            count_unanswered(reloaded) == unanswered)
 
-    record(f"S{number} quality score >= 90", report["score"] >= 90, f"{report['score']}/100")
+    # The score is the model grading the model: a fine number to read, the
+    # wrong thing to mistake for a deterministic regression gate.
+    record(f"S{number} quality score >= 90 (AI-DEPENDENT)",
+           report["score"] >= 90, f"{report['score']}/100")
 
     print(f"\n  --> {brief.get('project_name')} | {brief.get('project_type')} "
           f"| payments={brief.get('has_payments')} | score={report['score']}")

@@ -22,3 +22,9 @@ jobs:
         run: pip install -e ".[dev]"
       - name: Run test suite
         run: pytest -q
+      # The engine's own offline harness (221 checks over parsing,
+      # checkpointing, gates and prompt rendering) used to run only when
+      # someone remembered to invoke it by hand. Green pytest never covered
+      # it, and the equal-looking "221" on both sides made that easy to miss.
+      - name: Engine self-test (offline, no API calls)
+        run: python -m lazarus.engine.test_runner --offline

@@ -47,9 +47,10 @@ def test_prune_empty_never_eats_the_root(tmp_path):
 
 
 def test_the_home_page_no_longer_renders_the_dead_sites_branch(app_ctx):
-    """The route used to hand the template `sites=[]` every time, so the
-    gallery branch above it could never run. The branch is gone; the hero
-    renders, and nothing in the page still refers to the preview iframe."""
+    """The gallery branch is now live for real output files (T1.2 lists
+    actual generated sites), so what this locks is the conditional itself:
+    with nothing generated yet the hero renders and nothing in the page
+    still refers to the preview iframe."""
     app, cfg, _ = app_ctx
     (cfg.output_dir / "index.html").unlink()   # force the template branch
     client = app.test_client()
