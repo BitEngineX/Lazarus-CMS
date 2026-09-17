@@ -58,7 +58,7 @@
   مدرک: `session.py:644-646,659-684` + `compiler_engine.py:1762-1777` (zone-3 C1).
   شرح: «نه» در گیت program → «بله» در گیت blueprint → compile نو روی همان `program.json` → پاک‌شدن `status/attempts/todo`ی ~۶۰ کال پولی. فیکس: merge وضعیت‌ها با کلید `addr` در `save_program`/`_compile`، یا قفل recompile وقتی برنامهٔ ناتمام روی دیسک است (تصمیم شکل فیکس: پیوست ج سؤال ۱۱). در همین تسک تکلیف `executor.reset` (فقط-تست) روشن شود.
 
-- [ ] **T1.4 — ایمن‌سازی `runtime.stop` در برابر PID recycling** `Issue #—`
+- [x] **T1.4 — ایمن‌سازی `runtime.stop` در برابر PID recycling** `Issue #10` (PR #22)
   مدرک: `runtime.py:236-243,491-515` (zone-4 C1-2) • شاخهٔ pidfile فقط SIGTERM: `runtime.py:502-512` (zone-4 C3) • `free_port` TOCTOU و `_alive` بدون هویت: `runtime.py:186-203` (zone-4-crosscheck C3).
   شرح: توکن تصادفی در pidfile + صحه‌گذاری `/proc/<pid>/cmdline` پیش از `killpg`؛ زنجیرهٔ SIGTERM→wait→SIGKILL؛ تست PID بازیافت‌شده (حفرهٔ پوشش‌شده در `test_runtime_repair.py:345-350` نبود).
 
