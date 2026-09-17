@@ -11,6 +11,18 @@ _HASH_NAME = "sha256"
 _ITERATIONS = 200_000
 _SALT_BYTES = 16
 
+# A real PBKDF2 hash, computed lazily once, to burn time against: a wrong
+# username must cost the same as a wrong password, or the response timing
+# itself answers "is this the username?" (T5.2).
+_DUMMY_HASH: str | None = None
+
+
+def _dummy_hash() -> str:
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = Config.hash_password("timing-equalizer")
+    return _DUMMY_HASH
+
 
 class Config:
     """Central configuration stored in ~/.lazarus/config.json"""
@@ -82,6 +94,10 @@ class Config:
 
         self.data.setdefault("api", {"url": "", "key": "", "model": "mimo-v2.5-free"})
         self.data.setdefault("models", [])
+        # Destinations an API key may be sent to, beyond https and loopback.
+        # Empty means "any https host"; hosts here may also use plain http
+        # (a LAN provider, say). Read by web.app._key_destination_error.
+        self.data.setdefault("api_url_allowlist", [])
         self.data.setdefault("domain", "")
         self.data.setdefault("trust_proxy", False)
         self.data.setdefault("build_depth", "quick")
@@ -115,11 +131,32 @@ class Config:
     # ===== auth =====
 
     def login(self, username, password):
+        """
+        Verify credentials, without a timing tell.
+
+        A wrong username used to return before any PBKDF2 ran, so the request
+        latency said "that username exists" for free. Now a miss burns one
+        PBKDF2 of its own against a dummy hash -- the cost is the same either
+        way, and only the correct-username path verifies for real.
+        """
         if not username or not password:
             return False
-        if not hmac.compare_digest(str(username), str(self.data.get("username", ""))):
-            return False
-        return self.verify_password(password)
+        user_ok = hmac.compare_digest(str(username),
+                                      str(self.data.get("username", "")))
+        if user_ok:
+            return self.verify_password(password)
+        self._burn_password_timing(password)
+        return False
+
+    @staticmethod
+    def _burn_password_timing(password):
+        """Spend one real PBKDF2 on `password`, matched to the stored cost."""
+        try:
+            algo, iterations, salt_hex, _ = _dummy_hash().split("$")
+            hashlib.pbkdf2_hmac(algo, password.encode(),
+                                bytes.fromhex(salt_hex), int(iterations))
+        except (ValueError, AttributeError):
+            pass
 
     def verify_password(self, password):
         stored = self.data.get("password_hash", "")

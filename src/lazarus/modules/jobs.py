@@ -1,7 +1,7 @@
 """
 Background jobs, so a build does not happen inside a request.
 
-A full build is seventy-five model calls. Nothing survives being done inside
+A full build is many model calls. Nothing survives being done inside
 `POST /api/chat`: the browser gives up, and any proxy in front of the app gives
 up sooner. So the request starts a thread and returns a job id, and the chat
 page polls `GET /api/build/<job>` until the job reports it is finished.
@@ -128,10 +128,6 @@ class Job:
                 "elapsed": round((self.finished or time.time()) - self.started, 1),
             }
 
-    def tail(self, count: int = 12) -> list[str]:
-        with self._lock:
-            return list(self._log[-count:])
-
     # ===== lifecycle =====
 
     def request_stop(self) -> None:
@@ -180,8 +176,13 @@ class Registry:
         tab, a dropped connection -- left the reply unrecorded and the chat
         history missing a line that a stage really did produce. This lets a
         route sweep up those replies afterwards.
+
+        Sweeping is also the one moment pruning has to happen: `start()` alone
+        never runs when the process sits idle, so without a prune here the
+        finished pool only ever grew in a long-lived process.
         """
         with self._lock:
+            self._prune()
             return [self._jobs[jid] for jid in self._order
                     if self._jobs[jid].state != RUNNING]
 

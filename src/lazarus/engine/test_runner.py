@@ -29,19 +29,19 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import time
 
-# The Windows console defaults to cp1252, which raises UnicodeEncodeError the
-# moment Persian or Arabic text is printed. Force UTF-8 so non-Latin proposals
-# can be displayed at all.
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-    except (AttributeError, OSError):
-        pass
+# The Windows console defaults to cp1252 and dies on Persian output; the
+# shared helper forces UTF-8 before anything prints.
+from . import lib
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-OUTPUT_DIR = os.path.join(SCRIPT_DIR, "test_output")
+lib.utf8_console()
+
+# Scratch space for the harness's artifacts. It used to live next to this
+# file -- inside the package -- so a run littered src/, and installed, wrote
+# into site-packages. The tempdir is outside both worlds.
+OUTPUT_DIR = os.path.join(tempfile.gettempdir(), "lazarus_engine_test_output")
 
 results: list[tuple[str, bool, str]] = []
 
@@ -664,19 +664,16 @@ def _resolve(doc: object, pointer: str) -> object:
     return node
 
 
-def _stable(program: dict) -> str:
+def _canonical(program: dict) -> str:
     """
-    A program as comparable text, with the two clocks removed.
+    A program as comparable text: sorted keys, nothing masked.
 
-    Compiling is meant to be a pure function of the blueprint. `compiled_at`
-    and `checked_at` are the only fields that are not, so they are the only
-    ones nulled - blanking anything else would be hiding the failure this
-    check exists to find.
+    The compiler is a pure function of (blueprint, profile) and writes no
+    wall clock into the program, so this compares everything. Blanking any
+    field here would hide exactly the nondeterminism this check exists to
+    catch.
     """
-    clone = json.loads(json.dumps(program, ensure_ascii=False))
-    clone.get("source", {})["compiled_at"] = None
-    clone.get("validation", {})["checked_at"] = None
-    return json.dumps(clone, ensure_ascii=False, sort_keys=True)
+    return json.dumps(program, ensure_ascii=False, sort_keys=True)
 
 
 def test_compiler_offline() -> None:
@@ -718,7 +715,7 @@ def test_compiler_offline() -> None:
            program["validation"]["status"] == "ok",
            "; ".join(program["validation"]["issues"][:2]))
     record("compiling twice gives byte-identical programs",
-           _stable(program) == _stable(ce.compile_blueprint(reference_rom.blueprint())))
+           _canonical(program) == _canonical(ce.compile_blueprint(reference_rom.blueprint())))
     record("addresses are contiguous from zero",
            [i["addr"] for i in ins] == list(range(len(ins))))
     record("every instruction carries a token estimate",
@@ -904,7 +901,7 @@ def test_compiler_offline() -> None:
     path = os.path.join(OUTPUT_DIR, "_program_reference.json")
     ce.save_program(program, path)
     reloaded = ce.load_program(path)
-    record("a saved program reloads unchanged", _stable(reloaded) == _stable(program))
+    record("a saved program reloads unchanged", _canonical(reloaded) == _canonical(program))
     record("the saved program still passes every ISA check",
            not isa.validate_program(reloaded["instructions"]))
     record("the program disassembles to a readable call list",
@@ -1105,7 +1102,7 @@ def test_editor_offline() -> None:
 
     from .editor import MAX_FILE_BYTES, Editor, EditorError
 
-    root = os.path.join(SCRIPT_DIR, "test_output", "editor_checks")
+    root = os.path.join(OUTPUT_DIR, "editor_checks")
     shutil.rmtree(root, ignore_errors=True)
     editor = Editor(root)
 
@@ -1478,14 +1475,9 @@ SCENARIOS = [
 ]
 
 
-def _script_share(text: str) -> float:
-    arabic = sum(1 for c in text if "\u0600" <= c <= "\u06ff")
-    latin = sum(1 for c in text if c.isascii() and c.isalpha())
-    return arabic / (arabic + latin) if (arabic + latin) else 0.0
-
-
 def run_scenario(number: int, label: str, description: str, expected_language: str) -> dict:
     from .proposal_engine import (
+        _script_ratio as _script_share,
         blank_proposal, build_proposal, count_questions, count_unanswered,
         gate_answer, iter_items, load_proposal, quality_report,
     )
@@ -1600,7 +1592,10 @@ def run_scenario(number: int, label: str, description: str, expected_language: s
     record(f"S{number} reload preserves every answer",
            count_unanswered(reloaded) == unanswered)
 
-    record(f"S{number} quality score >= 90", report["score"] >= 90, f"{report['score']}/100")
+    # The score is the model grading the model: a fine number to read, the
+    # wrong thing to mistake for a deterministic regression gate.
+    record(f"S{number} quality score >= 90 (AI-DEPENDENT)",
+           report["score"] >= 90, f"{report['score']}/100")
 
     print(f"\n  --> {brief.get('project_name')} | {brief.get('project_type')} "
           f"| payments={brief.get('has_payments')} | score={report['score']}")

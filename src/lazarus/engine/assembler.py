@@ -1,7 +1,8 @@
 """
 Lazarus Engine - the assembler: one instruction becomes one sendable prompt.
 
-The compiler produces 81 *instructions*. An instruction is a plan: a goal, a
+The compiler turns the finished design into *instructions*. An instruction is
+a plan: a goal, a
 list of addresses to read, a target file, a handful of constraints. It is not
 text, and an API cannot be sent a plan.
 
@@ -87,7 +88,7 @@ def _pointer(doc: object, pointer: str) -> object:
 
     A pointer that misses means the symbol table and the blueprint have drifted
     apart. That is worth reporting as a broken prompt, not worth crashing the
-    whole assembly of 81 others.
+    whole assembly of the others.
     """
     node = doc
     for raw in pointer.lstrip("/").split("/"):
@@ -460,7 +461,7 @@ def _render_screen(node: dict) -> str:
 
     for label, key in (("Sections", "sections"), ("Actions", "actions"),
                        ("Components used", "components"),
-                       ("Calls", "endpoints")):
+                       ("Calls", "calls")):
         entries = node.get(key) or []
         rendered = []
         for entry in entries:
@@ -565,6 +566,24 @@ def _entity_for(component: str, blueprint: dict) -> dict | None:
     return None
 
 
+def _component_role(component: str) -> tuple[str, str]:
+    """
+    The name-keyword contract decision, with the word that made it.
+
+    Returned as one call so the decision and its audit trail cannot drift
+    apart: whoever picks the props also writes the "Role:" line into the
+    contract, and a reader can see the heuristic was a guess from the name,
+    not a fact from the blueprint.
+    """
+    for role, words in (("filter", ("Filter", "Search", "Sort", "Picker")),
+                        ("list", ("List", "Table", "Grid")),
+                        ("form", ("Form", "Editor"))):
+        for word in words:
+            if word in component:
+                return role, word
+    return "single item", ""
+
+
 def _component_contract(component: str, blueprint: dict) -> str:
     """
     The prop contract for one component.
@@ -590,30 +609,30 @@ def _component_contract(component: str, blueprint: dict) -> str:
     if entity is not None:
         singular = entity["name"].lower()
         plural = _plural(singular)
-        listish = any(word in component for word in ("List", "Table", "Grid"))
         # A filter is not a form. It offers the choices it was given and
         # reports which one was picked; it owns no draft value and submits
         # nothing. Folding the two together hands a CategoryFilter an
         # onSubmit it has no use for and denies it the list it exists to show.
-        filterish = any(word in component
-                        for word in ("Filter", "Search", "Sort", "Picker"))
-        formish = any(word in component for word in ("Form", "Editor"))
-
-        if filterish:
+        # The guess is stated in the contract, not silently applied: the
+        # name-matched keyword is right there for the reader to dispute.
+        role, word = _component_role(component)
+        lines.append("Role: " + role
+                     + (f' (matched "{word}" in the name)' if word else ""))
+        if role == "filter":
             props.append((plural, f'{entity["name"]}[]', "required",
                           f"the {plural} that can be chosen from"))
             props.append(("selected", "string?", "optional",
                           "id or slug of the active choice, null for none"))
             props.append(("onSelect", "(next) => void", "required",
                           "called with the new choice, null when cleared"))
-        elif listish:
+        elif role == "list":
             props.append((plural, f'{entity["name"]}[]', "required",
                           f"the {plural} to render"))
             props.append(("loading", "boolean", "optional",
                           "true while the fetch is in flight"))
             props.append(("error", "string?", "optional",
                           "message to show instead of the list"))
-        elif formish:
+        elif role == "form":
             props.append(("value", entity["name"], "required",
                           "the current field values"))
             props.append(("onChange", "(next) => void", "required",
@@ -638,6 +657,9 @@ def _component_contract(component: str, blueprint: dict) -> str:
         # submission and reports busy state; listing nothing would tell the
         # component "take no data props" while its page hands it onSubmit.
         if any(word in component for word in ("Form", "Editor")):
+            role, word = _component_role(component)
+            lines.append(f"Role: form (matched \"{word}\" in the name; "
+                         "no entity matched)")
             props.append(("onSubmit", "() => void", "required",
                           "called when the form is submitted"))
             props.append(("busy", "boolean", "optional",
@@ -646,6 +668,8 @@ def _component_contract(component: str, blueprint: dict) -> str:
         else:
             # Truly presentational: no entity, no standard role that implies
             # a known contract. Honest gap beats guessed props.
+            lines.append("Role: presentational (no entity and no name "
+                         "keyword matched)")
             props.append(("(none derived)", "", "",
                           "presentational only; take no data props"))
             lines.append(_block("Props", _columns(props)))
@@ -1009,11 +1033,6 @@ def assemble(instruction: dict, blueprint: dict, program: dict, *,
         elif address.startswith("ram:"):
             context.append(once(_render_ram(address, blueprint, symbols,
                                             writers, profile, artifacts)))
-        elif address.startswith("fs:"):
-            produced = artifacts.get(address)
-            if produced:
-                context.append(once(_join([f"### {address[3:]}",
-                                           produced.rstrip()])))
 
     # A component's prop contract is nowhere in the blueprint: a screen names
     # the components it uses and stops. Every consumer's prompt is handed a

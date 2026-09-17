@@ -59,6 +59,9 @@ def app_ctx(tmp_path, monkeypatch):
     from lazarus.web.app import create_app
     app = create_app()
     app.config.update(TESTING=True)
+    # As if __main__ had started the output app at boot (T1.2): admin links
+    # point at the generated site's own origin.
+    app.config["OUTPUT_URL"] = "http://localhost:5200/"
     return app, cfg, password
 
 
@@ -66,6 +69,16 @@ def app_ctx(tmp_path, monkeypatch):
 def client(app_ctx):
     app, _, _ = app_ctx
     return app.test_client()
+
+
+@pytest.fixture
+def output_client(app_ctx):
+    """The generated site's own origin (T1.2): static output, nothing else."""
+    from lazarus.web.app import create_output_app
+    _, cfg, _ = app_ctx
+    output_app = create_output_app(cfg.output_dir)
+    output_app.config.update(TESTING=True)
+    return output_app.test_client()
 
 
 @pytest.fixture
@@ -82,27 +95,57 @@ def auth_client(app_ctx):
 
 # ===== the reported bug =====
 
-def test_preview_route_exists(client):
+def test_preview_route_exists(output_client):
     """Regression: admin linked to /preview/... which had no route -> Not found."""
-    r = client.get("/preview/index.html")
+    r = output_client.get("/preview/index.html")
     assert r.status_code == 200
     assert b"GENERATED SITE" in r.data
 
 
-def test_admin_view_link_actually_resolves(auth_client):
+def test_admin_view_link_actually_resolves(auth_client, output_client):
+    """The admin link points at the output origin and the file exists there."""
     page = auth_client.get("/admin").get_data(as_text=True)
-    assert "/preview/index.html" in page
-    assert auth_client.get("/preview/index.html").status_code == 200
+    assert "http://localhost:5200/preview/index.html" in page
+    assert output_client.get("/preview/index.html").status_code == 200
 
 
-def test_preview_serves_css_with_right_type(client):
-    r = client.get("/preview/style.css")
+def test_preview_serves_css_with_right_type(output_client):
+    r = output_client.get("/preview/style.css")
     assert r.status_code == 200
     assert "text/css" in r.headers["Content-Type"]
 
 
-def test_preview_missing_file_404(client):
-    assert client.get("/preview/nope.html").status_code == 404
+def test_preview_missing_file_404(output_client):
+    assert output_client.get("/preview/nope.html").status_code == 404
+
+
+# ===== the trust boundary (T1.2) =====
+
+def test_admin_origin_never_serves_generated_files(client):
+    """The admin app has no output catch-all: generated files live elsewhere."""
+    assert client.get("/index.html").status_code == 404
+    assert client.get("/style.css").status_code == 404
+
+
+def test_admin_root_renders_landing_not_generated_site(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert b"GENERATED SITE" not in r.data
+
+
+def test_preview_route_redirects_to_the_output_origin(client):
+    """Old links survive as a redirect; the file is never served from here."""
+    r = client.get("/preview/index.html")
+    assert r.status_code == 302
+    assert r.headers["Location"].startswith("http://localhost:5200/")
+
+
+def test_output_app_html_carries_a_network_free_csp(output_client):
+    """A generated page may run its own scripts, but must reach nothing."""
+    csp = output_client.get("/preview/index.html").headers["Content-Security-Policy"]
+    assert "connect-src 'none'" in csp
+    assert "form-action 'none'" in csp
+    assert "frame-ancestors 'none'" in csp
 
 
 # ===== path traversal =====
@@ -113,16 +156,16 @@ def test_preview_missing_file_404(client):
     "..%2f..%2fsecret.html",
     "foo/../../secret.html",
 ])
-def test_traversal_blocked(client, attack):
+def test_traversal_blocked(output_client, attack):
     for prefix in ("/preview/", "/"):
-        r = client.get(prefix + attack)
+        r = output_client.get(prefix + attack)
         assert r.status_code == 404, f"{prefix}{attack} leaked"
         assert b"TOP SECRET" not in r.data
 
 
-def test_disallowed_extension_blocked(client):
+def test_disallowed_extension_blocked(client, output_client):
     assert client.get("/../.lazarus/config.json").status_code == 404
-    assert client.get("/preview/anything.exe").status_code == 404
+    assert output_client.get("/preview/anything.exe").status_code == 404
 
 
 # ===== auth =====
@@ -157,9 +200,21 @@ def test_login_with_wrong_password_fails(client):
 
 
 def test_logout_clears_session(auth_client):
+    """Sign-out is a POST with the CSRF token now (T5.2)."""
     assert auth_client.get("/admin").status_code == 200
-    auth_client.get("/logout")
+    r = auth_client.post("/logout", data={"csrf_token": auth_client.csrf_token})
+    assert r.status_code == 302
     assert auth_client.get("/admin").status_code == 302
+
+
+def test_logout_refuses_get_and_bare_post(auth_client):
+    """A GET link used to log the admin out. GET must never clear the
+    session now, and a POST without the token is 400."""
+    assert auth_client.get("/admin").status_code == 200
+    auth_client.get("/logout")                           # whatever it answers
+    assert auth_client.get("/admin").status_code == 200  # session survived
+    assert auth_client.post("/logout").status_code == 400
+    assert auth_client.get("/admin").status_code == 200  # still survived
 
 
 def test_login_rate_limited(client):
@@ -197,6 +252,36 @@ def test_models_list_never_ships_keys(auth_client, app_ctx):
     data = auth_client.get("/api/models-list").get_json()
     assert data["models"][0]["name"] == "provider-b"
     assert "key" not in data["models"][0]
+
+
+# ===== T1.6: the Active Model card tells the truth =====
+
+def test_active_model_card_shows_the_active_provider(auth_client, app_ctx):
+    """
+    The card used to show models[0] -- the first SAVED entry -- instead of
+    config.api, so the page named a provider the chat never spends (zone-4
+    crosscheck C1). Now it is rendered server-side from config.api.
+    """
+    _, cfg, _ = app_ctx
+    cfg.add_model("first-saved", "https://first.example/v1", "sk-1")
+    cfg.data["api"]["url"] = "https://active.example/v1"
+    cfg.data["api"]["model"] = "active-model-id"
+    cfg.save()
+    page = auth_client.get("/admin/settings/api").get_data(as_text=True)
+    card = page.split("CURRENT MODEL", 1)[1].split("Saved Models", 1)[0]
+    assert "active-model-id" in card
+    assert "https://active.example/v1" in card
+    assert "first-saved" not in card
+    assert "Loading..." not in page
+
+
+def test_active_model_card_without_a_configured_model(auth_client, app_ctx):
+    _, cfg, _ = app_ctx
+    cfg.data["api"]["model"] = ""
+    cfg.save()
+    page = auth_client.get("/admin/settings/api").get_data(as_text=True)
+    assert "No model configured" in page
+    assert "Loading..." not in page
 
 
 def test_use_saved_model_activates_its_own_key(auth_client, app_ctx):
@@ -330,9 +415,18 @@ def test_admin_activity_says_only_what_is_known(auth_client):
     assert "Signed in as" in page
 
 
+def _load_pyproject():
+    """Parse pyproject.toml with the stdlib parser (tomli on Python < 3.11)."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10 -- official backport, see dev extras
+        import tomli as tomllib
+    return tomllib
+
+
 def test_packaged_version_matches_the_module():
     """pyproject declares the version dynamically, so it cannot drift."""
-    import tomllib
+    tomllib = _load_pyproject()
     from pathlib import Path
 
     import lazarus
@@ -345,6 +439,22 @@ def test_packaged_version_matches_the_module():
     assert data["tool"]["setuptools"]["dynamic"]["version"] == {
         "attr": "lazarus.__version__"}
     assert lazarus.__version__
+
+
+def test_tomli_backport_is_pinned_for_python_310():
+    """Regression lock for the 3.10 CI matrix (#50): removing the conditional
+    tomli pin from the dev extras would re-break `import tomllib` fallbacks
+    on the lowest supported interpreter, silently, on every machine >= 3.11."""
+    tomllib = _load_pyproject()
+    from pathlib import Path
+
+    import lazarus
+
+    root = Path(lazarus.__file__).resolve().parents[2]
+    data = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))
+    dev = data["project"]["optional-dependencies"]["dev"]
+    pins = [d for d in dev if "tomli" in d and 'python_version < "3.11"' in d]
+    assert pins, "dev extras lost the tomli backport pin -- 3.10 suite breaks again"
 
 
 # ===== chat guard =====
@@ -361,10 +471,146 @@ def test_chat_empty_message(auth_client):
 
 # ===== public site =====
 
-def test_root_serves_generated_site(client):
-    r = client.get("/")
+def test_root_serves_generated_site(output_client):
+    r = output_client.get("/")
     assert r.status_code == 200
     assert b"GENERATED SITE" in r.data
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  The key never travels to a URL the config does not vouch for (T1.2)
+# ═══════════════════════════════════════════════════════════════════
+
+class _FakeResp:
+    def __init__(self, payload, status_code=200):
+        self._payload = payload
+        self.status_code = status_code
+
+    def json(self):
+        return self._payload
+
+
+def _never_leaves(*args, **kwargs):
+    raise AssertionError("the request must never leave the machine")
+
+
+def test_fetch_models_refuses_plain_http_to_a_remote_host(auth_client,
+                                                           monkeypatch):
+    monkeypatch.setattr("lazarus.web.app.requests.get", _never_leaves)
+    r = _post_json(auth_client, "/api/fetch-models",
+                   {"api_url": "http://attacker.example/v1",
+                    "api_key": "sk-x"})
+    assert "کلید" in r.get_json()["error"]
+
+
+def test_fetch_models_allows_https(auth_client, monkeypatch):
+    seen = {}
+
+    def fake_get(url, headers=None, **kw):
+        seen["url"], seen["auth"] = url, (headers or {}).get("Authorization")
+        return _FakeResp({"data": [{"id": "m2"}, {"id": "m1"}]})
+
+    monkeypatch.setattr("lazarus.web.app.requests.get", fake_get)
+    r = _post_json(auth_client, "/api/fetch-models",
+                   {"api_url": "https://api.example.com/v1",
+                    "api_key": "sk-x"})
+    assert r.get_json()["models"] == ["m1", "m2"]
+    assert seen["auth"] == "Bearer sk-x"
+
+
+def test_fetch_models_allows_loopback_http(auth_client, monkeypatch):
+    monkeypatch.setattr("lazarus.web.app.requests.get",
+                        lambda *a, **kw: _FakeResp({"data": []}))
+    r = _post_json(auth_client, "/api/fetch-models",
+                   {"api_url": "http://127.0.0.1:1234/v1",
+                    "api_key": "sk-x"})
+    assert r.get_json()["models"] == []
+
+
+def test_fetch_models_respects_the_allowlist(auth_client, app_ctx,
+                                              monkeypatch):
+    _, cfg, _ = app_ctx
+    cfg.data["api_url_allowlist"] = ["api.openai.com"]
+    cfg.save()
+    monkeypatch.setattr("lazarus.web.app.requests.get", _never_leaves)
+    r = _post_json(auth_client, "/api/fetch-models",
+                   {"api_url": "https://attacker.example/v1",
+                    "api_key": "sk-x"})
+    assert "api_url_allowlist" in r.get_json()["error"]
+
+
+def test_test_model_refuses_the_active_key_to_a_remote_http_url(
+        auth_client, app_ctx, monkeypatch):
+    """The proven exfil: empty api_key used to fall back to the active one."""
+    _, cfg, _ = app_ctx
+    cfg.data["api"]["key"] = "sk-active"
+    cfg.save()
+    monkeypatch.setattr("lazarus.web.app.requests.post", _never_leaves)
+    r = _post_json(auth_client, "/api/test-model",
+                   {"api_url": "http://attacker.example/v1",
+                    "api_key": ""})
+    body = r.get_json()
+    assert body["ok"] is False
+    assert "کلید" in body["error"]
+
+
+def test_test_model_allows_https(auth_client, monkeypatch):
+    monkeypatch.setattr(
+        "lazarus.web.app.requests.post",
+        lambda *a, **kw: _FakeResp(
+            {"choices": [{"message": {"content": "ok"}}]}))
+    r = _post_json(auth_client, "/api/test-model",
+                   {"api_url": "https://api.example.com/v1",
+                    "api_key": "sk-x"})
+    assert r.get_json()["ok"] is True
+
+
+def test_saved_model_test_is_guarded_too(auth_client, app_ctx, monkeypatch):
+    """model_index resolves the saved entry's own url+key: the same rule."""
+    _, cfg, _ = app_ctx
+    cfg.add_model("box-lan", "http://box.lan/v1", "sk-saved")
+    monkeypatch.setattr("lazarus.web.app.requests.post", _never_leaves)
+    r = _post_json(auth_client, "/api/test-model", {"model_index": 0})
+    assert r.get_json()["ok"] is False
+    assert "کلید" in r.get_json()["error"]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  State hygiene (T5.5): bounded buckets, honest sweeps
+# ═══════════════════════════════════════════════════════════════════════
+
+def test_token_bucket_is_bounded():
+    """3000 probed IPs used to mean 3000 live buckets that were never freed."""
+    from lazarus.web.app import TokenBucket
+
+    bucket = TokenBucket(rate=1000.0, capacity=10, maxlen=100)
+    for i in range(150):
+        bucket.allow(f"ip-{i}")
+    assert len(bucket._buckets) <= 100
+    assert bucket.allow("ip-0") is True   # still works: a seen key refills
+
+
+def test_finished_job_pool_is_pruned():
+    """_prune ran only in start(); an idle process never shrank its pool."""
+    import time
+
+    from lazarus.modules import jobs as jobs_mod
+
+    registry = jobs_mod.Registry()
+    for i in range(jobs_mod._KEEP_FINISHED + 4):
+        registry.start(f"kind-{i}", lambda job: "ok")
+        while registry.active() is not None:
+            time.sleep(0.01)
+    assert len(registry.finished()) <= jobs_mod._KEEP_FINISHED
+
+
+def test_sweep_records_no_empty_lines(auth_client):
+    """A reply-less job must not become an empty line in the transcript."""
+    _finish("blueprint", {"status": "done", "files": [], "response": ""})
+    auth_client.get("/api/chat-history")
+    history = auth_client.get("/api/chat-history").get_json()["history"]
+    assert not any(m["role"] == "assistant" and m["content"] == ""
+                   for m in history)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -517,3 +763,51 @@ def test_stop_with_nothing_running_says_so(auth_client):
 
 def test_stop_requires_login(client):
     assert client.post("/api/stop", json={}).status_code == 401
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Auth hardening (T5.2): guard lock, timing, framing
+# ═══════════════════════════════════════════════════════════════════════
+
+def test_x_frame_options_on_every_response(client):
+    for path in ("/", "/admin/login", "/nope-not-here"):
+        assert client.get(path).headers["X-Frame-Options"] == "DENY"
+
+
+def test_login_guard_survives_concurrent_records(tmp_path):
+    """threaded=True meant two logins could read-modify-write the table."""
+    import threading
+
+    from lazarus.web.app import LoginGuard
+
+    guard = LoginGuard(path=tmp_path / "guard.json")
+
+    def hammer():
+        for _ in range(20):
+            guard.record("1.2.3.4")
+
+    threads = [threading.Thread(target=hammer) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(guard._attempts["1.2.3.4"]) == 160   # no lost updates
+
+
+def test_wrong_username_still_costs_a_pbkdf2(tmp_path, monkeypatch):
+    """A timing tell used to answer 'is this the username?' for free."""
+    import lazarus.core.config as config_module
+    from lazarus.core.config import Config
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    cfg = Config()
+    calls = []
+    real = config_module.hashlib.pbkdf2_hmac
+
+    def counting(*a, **kw):
+        calls.append(1)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(config_module.hashlib, "pbkdf2_hmac", counting)
+    assert cfg.login("wrong-user", "whatever123") is False
+    assert calls, "a wrong username must still burn one PBKDF2"

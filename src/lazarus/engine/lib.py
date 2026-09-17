@@ -20,8 +20,11 @@ import json
 import os
 import random
 import re
+import sys
+import tempfile
 import threading
 import time
+import unicodedata
 
 import requests
 
@@ -514,3 +517,62 @@ def ask_json(
 def reset_stats() -> None:
     with _stats_lock:
         STATS.update({"calls": 0, "retries": 0, "failures": 0})
+
+
+# ───────────────── shared file and text tools ────────────────────────
+# These used to live in proposal_engine, and sibling modules imported
+# them across module lines by their private names. They are engine
+# infrastructure, so they live here under public names (T7.3).
+
+def atomic_write(path: str, text: str) -> None:
+    """
+    Write via a temp file + os.replace so an interrupt can never leave a
+    half-written JSON file behind. The original truncated the real file first.
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    handle, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+# Phrases that mean "I did not actually answer".
+PLACEHOLDERS = [
+    "not mentioned", "not specified", "no specific", "not provided",
+    "none provided", "unknown", "n/a", "tbd", "to be determined",
+    "to be decided", "not answered", "we need to understand",
+    "please provide", "please share", "please specify", "let me know",
+    "could you specify", "if you tell me", "depends on your",
+    "you should decide", "not applicable",
+    "مشخص نشده", "ذکر نشده", "نامشخص", "تعیین نشده", "اشاره نشده",
+    "لطفا مشخص کنید", "لطفاً مشخص کنید", "بستگی دارد به", "اطلاعات کافی",
+    "ارائه نشده", "بگویید تا",
+]
+
+
+def contains(text: str, needles: list[str]) -> str | None:
+    low = text.lower()
+    for needle in needles:
+        if needle.lower() in low:
+            return needle
+    return None
+
+
+def utf8_console() -> None:
+    """
+    Make stdout/stderr survive a Persian project name on a cp1252 console.
+
+    The Windows console defaults to cp1252 and raises UnicodeEncodeError the
+    moment non-Latin text is printed. Every runner calls this once at import,
+    before anything prints.
+    """
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, OSError):
+            pass

@@ -1,0 +1,36 @@
+/*
+ * Self-hosted fonts (T5.8). These three files replace the fonts.googleapis.com
+ * stylesheet the pages used to pull at request time -- a request that handed
+ * every visitor's IP and page view to a third party, on an app whose privacy
+ * pitch is "your keys and your content never leave the machine".
+ *
+ * All three are variable fonts under the SIL Open Font License 1.1, so one
+ * file per family covers every weight the UI asks for (300..900):
+ *   Space Grotesk  -- latin UI face, the original design font
+ *   Vazirmatn      -- Persian/Arabic face, the first fallback for RTL text
+ *   JetBrains Mono -- monospace, used by the typing indicator and stats
+ * See README.md in this directory for provenance and license links.
+ */
+@font-face {
+  font-family: 'Space Grotesk';
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url('SpaceGrotesk-Variable.ttf') format('truetype-variations');
+}
+
+@font-face {
+  font-family: 'Vazirmatn';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('Vazirmatn-Variable.ttf') format('truetype-variations');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('JetBrainsMono-Variable.woff2') format('woff2-variations');
+}

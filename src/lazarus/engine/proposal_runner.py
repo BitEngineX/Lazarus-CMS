@@ -13,12 +13,11 @@ import sys
 import time
 
 # Without this the Windows console raises UnicodeEncodeError as soon as a
-# Persian or Arabic proposal is printed.
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-    except (AttributeError, OSError):
-        pass
+# Persian or Arabic proposal is printed; the shared helper (T7.3) covers
+# both stdout and stderr.
+from . import lib
+
+lib.utf8_console()
 
 from . import paths
 from .blueprint_engine import (  # noqa: E402
@@ -133,14 +132,10 @@ def end_conversation(memory: dict, summarize: bool = True) -> None:
 #  Intent detection
 # ══════════════════════════════════════════════════════════════════════
 
-_YES = {
-    "y", "yes", "yeah", "yep", "yup", "ok", "okay", "sure", "correct",
-    "right", "good", "great", "perfect", "confirm", "confirmed", "approve",
-    "approved", "fine", "done",
-    "بله", "بلی", "آره", "اره", "تایید", "تأیید", "تاييد", "درسته",
-    "درست است", "خوبه", "خوب است", "عالیه", "عالی", "باشه", "موافقم",
-    "قبول", "اوکی", "حله", "نعم", "تمام",
-}
+# The canonical verdict set (T7.2) -- the CLI used to carry a
+# 39-word copy that did not know the words the prompts teach.
+from .gates_vocabulary import YES as _YES
+
 _QUIT = {"quit", "exit", "q", "cancel", "خروج", "بی‌خیال", "بیخیال", "لغو"}
 
 

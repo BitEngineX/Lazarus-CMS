@@ -13,3 +13,6 @@ venv/
 .pytest_cache/
 dist/
 build/
+
+# engine self-test scratch dir (test_runner.py OUTPUT_DIR)
+test_output/

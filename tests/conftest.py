@@ -5,8 +5,9 @@ The stub model, shared by the executor and session tests.
 right type that contains every substring that instruction's own `test.assertions`
 asks for. That is the whole trick behind testing this offline: the compiler
 already wrote down what each file must contain, so the check the executor runs
-and the file the stub returns come from the same place, and eighty-one
-instructions can be driven to `complete` without a single API call.
+and the file the stub returns come from the same place, and every
+instruction the program carries can be driven to `complete` without a
+single API call.
 
 It is a stub and not a mock. It does not assert on what it was asked -- it reads
 the target out of the system prompt the assembler really rendered, so a change
@@ -109,7 +110,7 @@ def reference():
     The reference blueprint compiled to a program, once per test session.
 
     Compiling is offline and takes a tenth of a second, but it is the same
-    eighty-one instructions every time, so paying for it once and deep-copying
+    program every time, so paying for it once and deep-copying
     per test keeps the executor tests honest and quick.
     """
     from lazarus.engine import compiler_engine, reference_rom

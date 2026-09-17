@@ -25,13 +25,11 @@ import os
 import sys
 import time
 
-# The Windows console defaults to cp1252 and raises UnicodeEncodeError the
-# moment a Persian project name is printed.
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-    except (AttributeError, OSError):
-        pass
+# The Windows console defaults to cp1252 and dies on Persian output; the
+# shared helper forces UTF-8 before anything prints.
+from . import lib
+
+lib.utf8_console()
 
 from .blueprint_engine import (  # noqa: E402
     BLUEPRINT_PATH,
@@ -125,6 +123,10 @@ def main() -> None:
                         help="re-run local validation on the saved blueprint, no API calls")
     parser.add_argument("--report", action="store_true",
                         help="print the saved blueprint's status and exit")
+    parser.add_argument("--yes-unconfirmed", action="store_true",
+                        help="build from a proposal the user has not "
+                             "confirmed (you are accepting the blueprint may "
+                             "describe a project nobody agreed to)")
     args = parser.parse_args()
 
     if args.report:
@@ -141,7 +143,13 @@ def main() -> None:
 
     proposal = _load(args.proposal)
     if not proposal.get("user_confirmed") and not proposal.get("confirmed"):
-        print("  ! this proposal is not confirmed yet - building from it anyway")
+        if not args.yes_unconfirmed:
+            # A warning the run then ignored was theatre: the build went
+            # ahead exactly as if the user had approved it.
+            raise SystemExit(
+                "  this proposal has not been confirmed yet.\n"
+                "  Confirm it in the app first, or pass --yes-unconfirmed "
+                "to build from it anyway.")
 
     print("\n" + RULE)
     print("  BUILDING BLUEPRINT")

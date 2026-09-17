@@ -28,11 +28,17 @@ Lifecycle
 One process per project, tracked in a module-level table and on disk, so a
 second `install` does not leave two servers fighting over a port and a restart
 of Lazarus can still find (and stop) what it started.
+
+Stopping verifies identity before it signals. The pid file records a random
+token that is also in the server's own argv, and `stop()` confirms the process
+presents both before any signal goes out -- a recycled PID is refused instead
+of signalled, and a server that ignores SIGTERM is escalated to SIGKILL.
 """
 
 from __future__ import annotations
 
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -42,12 +48,17 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from ..engine.profiles import LAUNCHER_FILE
 from . import projects
 from .toolchain import Step, run_command, venv_python
 
 # Where the launcher and its pid file live inside the generated tree.
-SERVE_FILE = "serve.py"
+SERVE_FILE = LAUNCHER_FILE
 PIDFILE = ".lazarus-serve.json"
+
+# Seconds of SIGTERM before SIGKILL, for a stop that holds only a PID (the
+# in-memory `_terminate` keeps its own timeout on `Popen.wait`).
+_STOP_GRACE = 8.0
 
 # The generated project's own preferred port, from the profile. Taken as a
 # starting point only: Lazarus itself is usually already on 5000.
@@ -152,6 +163,9 @@ def main() -> int:
     parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int,
                         default=int(os.environ.get("PORT", "5100")))
+    parser.add_argument("--serve-token", default="",
+                        help="recorded in .lazarus-serve.json so Lazarus can "
+                             "verify this process's identity before stopping it")
     args = parser.parse_args()
 
     app = _load_app()
@@ -183,6 +197,15 @@ def write_launcher(src: Path) -> Path:
 #  Ports and health
 # ══════════════════════════════════════════════════════════════════════
 
+# Ports handed out recently. Between the bind-probe here and the server's own
+# bind there is a window (TOCTOU): a second build thread asking in that window
+# would be handed the same port. Reservations are in-process advice with a
+# TTL, not locks -- two separate processes can still collide, and the boot
+# probe in `start()` catches that the honest way.
+_reservations: dict[int, float] = {}
+_RESERVATION_TTL = 60.0
+
+
 def free_port(first: int = FIRST_PORT, last: int = LAST_PORT) -> int:
     """
     A port nothing is listening on.
@@ -190,15 +213,24 @@ def free_port(first: int = FIRST_PORT, last: int = LAST_PORT) -> int:
     Asked of the operating system rather than assumed: the profile's 5000 is
     the port Lazarus itself usually holds, and binding a generated project
     there would either fail or -- worse -- succeed on a second interface and
-    confuse which server answered.
+    confuse which server answered. Ports returned within the last minute are
+    skipped, so concurrent builds in one process do not race for the same
+    one.
     """
+    now = time.monotonic()
+    for stale in [p for p, t in _reservations.items()
+                  if now - t > _RESERVATION_TTL]:
+        _reservations.pop(stale, None)
     for port in range(first, last + 1):
+        if port in _reservations:
+            continue
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind(("127.0.0.1", port))
             except OSError:
                 continue
+            _reservations[port] = time.monotonic()
             return port
     raise RuntimeError(f"no free port between {first} and {last}")
 
@@ -221,9 +253,10 @@ def _pidfile(src: Path) -> Path:
     return Path(src) / PIDFILE
 
 
-def _record(src: Path, pid: int, port: int) -> None:
+def _record(src: Path, pid: int, port: int, token: str) -> None:
     projects.write_json(_pidfile(src), {"pid": pid, "port": port,
-                                       "started": time.time()})
+                                        "token": token,
+                                        "started": time.time()})
 
 
 def _forget(src: Path) -> None:
@@ -243,6 +276,51 @@ def _alive(pid: int) -> bool:
     return True
 
 
+def _process_identity(pid: int) -> list[str]:
+    """
+    The process's argv, best effort: /proc first, `ps` as the fallback,
+    empty when neither can answer.
+
+    `os.kill(pid, 0)` proves a PID exists, not that it is the process this
+    project started -- PIDs are recycled, and `stop()` trusting the number
+    alone would signal an innocent process. The argv is the identity: the
+    launcher we wrote, carrying the token we generated.
+    """
+    try:
+        raw = (Path("/proc") / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        raw = b""
+    if raw:
+        return [p.decode("utf-8", "replace") for p in raw.split(b"\0") if p]
+    try:
+        finished = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            capture_output=True, text=True, timeout=5,
+            stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if finished.returncode != 0:
+        return []
+    return finished.stdout.strip().split()
+
+
+def _is_ours(pid: int, token: str = "", port: int = 0) -> bool:
+    """
+    True only when the PID provably points at this project's launcher.
+
+    The token match is the proof for records this version wrote; the port
+    match keeps records written by earlier versions working. An unreadable
+    argv verifies to False -- the cost of refusing is a stale record on
+    disk, the cost of not refusing is a dead innocent process.
+    """
+    argv = _process_identity(pid)
+    if not argv or SERVE_FILE not in argv:
+        return False
+    if token:
+        return token in argv
+    return bool(port) and str(port) in argv
+
+
 def status(src: Path) -> dict:
     """
     What is running for this project, as far as can be told.
@@ -259,6 +337,9 @@ def status(src: Path) -> dict:
     port = int(recorded.get("port") or 0)
     if not pid or not _alive(pid):
         _forget(src)
+        return {"running": False, "pid": 0, "port": 0, "url": ""}
+    if not _is_ours(pid, str(recorded.get("token") or ""), port):
+        _forget(src)  # a recycled PID: the record lies about a live process
         return {"running": False, "pid": 0, "port": 0, "url": ""}
     return {"running": True, "pid": pid, "port": port,
             "url": f"http://localhost:{port}/"}
@@ -444,6 +525,7 @@ def start(src: Path, *, job=None, host: str = "127.0.0.1",
     python = venv_python(src)
     interpreter = str(python) if python.is_file() else sys.executable
     port = port or free_port()
+    token = secrets.token_hex(16)
 
     if job is not None:
         job.step("starting the generated backend")
@@ -454,7 +536,8 @@ def start(src: Path, *, job=None, host: str = "127.0.0.1",
     log = open(log_path, "w", encoding="utf-8", errors="replace")
     try:
         process = subprocess.Popen(
-            [interpreter, SERVE_FILE, "--host", host, "--port", str(port)],
+            [interpreter, SERVE_FILE, "--host", host, "--port", str(port),
+             "--serve-token", token],
             cwd=str(src), stdout=log, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, shell=False,
             start_new_session=True,  # outlives the request that started it
@@ -474,7 +557,7 @@ def start(src: Path, *, job=None, host: str = "127.0.0.1",
             return Step("serve", False, output)
         if _answers(url):
             _running[str(src)] = process
-            _record(src, process.pid, port)
+            _record(src, process.pid, port, token)
             site = f"http://localhost:{port}/"
             if job is not None:
                 job.log(f"  the site is live on {site}")
@@ -489,30 +572,52 @@ def start(src: Path, *, job=None, host: str = "127.0.0.1",
 
 
 def stop(src: Path) -> bool:
-    """Stop this project's server. True when something was actually stopped."""
-    src = Path(src)
-    state = status(src)
-    process = _running.pop(str(src), None)
+    """
+    Stop this project's server. True when something was actually stopped.
 
+    A live `Popen` handle is proof in itself. The pidfile path is not: before
+    any signal, the recorded PID must present the launcher's argv and the
+    record's token, so a recycled PID is refused rather than signalled. And
+    the signal is a chain, not a single blow -- a server that ignores SIGTERM
+    still gets SIGKILL.
+    """
+    src = Path(src)
+    process = _running.pop(str(src), None)
     if process is not None and process.poll() is None:
         _terminate(process)
         _forget(src)
         return True
 
-    pid = state.get("pid") or 0
-    if pid and _alive(pid):
-        try:
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError):
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
+    recorded = projects.read_json(_pidfile(src), default=None)
+    recorded = recorded if isinstance(recorded, dict) else {}
+    pid = int(recorded.get("pid") or 0)
+    if pid and _alive(pid) and _is_ours(pid, str(recorded.get("token") or ""),
+                                        int(recorded.get("port") or 0)):
+        _terminate_pid(pid)
         _forget(src)
         return True
 
     _forget(src)
     return False
+
+
+def _terminate_pid(pid: int) -> None:
+    """SIGTERM -> wait -> SIGKILL, for a process held only by a verified PID."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(os.getpgid(pid), sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        if sig is signal.SIGKILL:
+            return
+        deadline = time.monotonic() + _STOP_GRACE
+        while time.monotonic() < deadline:
+            if not _alive(pid):
+                return
+            time.sleep(0.2)
 
 
 def _terminate(process: subprocess.Popen) -> None:
