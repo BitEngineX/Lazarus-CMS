@@ -22,6 +22,7 @@ from lazarus.modules.executor import (
     _missing_local_imports,
     _missing_local_names,
     _undefined_decorators,
+    _undefined_module_names,
 )
 
 
@@ -154,3 +155,40 @@ def test_a_global_declaration_binds_at_module_level():
 def test_a_star_import_still_keeps_the_gate_quiet():
     code = "from helpers import *\n\n\n@app.route(\"/\")\ndef index():\n    return 1\n"
     assert _undefined_decorators(".py", code) == []
+
+
+# ─────────────────────── the class B gate: module-level loads ───────────────
+
+
+def test_a_module_level_ghost_assignment_is_caught():
+    """The probe: `bp = admin_blueprint` passed every gate, died at import."""
+    code = "bp = admin_blueprint\n"
+    assert _undefined_module_names(".py", code) == [
+        "admin_blueprint (undefined at module level)"]
+
+
+def test_a_module_level_use_of_a_real_import_passes():
+    code = "from flask import Flask\n\napp = Flask(__name__)\nBLUEPRINTS = [app]\n"
+    assert _undefined_module_names(".py", code) == []
+
+
+def test_builtins_and_dunder_globals_are_not_flagged():
+    code = "print(__name__)\nprint(__file__)\nTOTAL = len([1, 2])\n"
+    assert _undefined_module_names(".py", code) == []
+
+
+def test_names_inside_function_bodies_are_not_this_gate_s_business():
+    """A function body runs at call time, not import time."""
+    code = "def handler():\n    return ghost_local\n"
+    assert _undefined_module_names(".py", code) == []
+
+
+def test_a_conditional_module_level_import_counts_as_bound():
+    """Both branches of a module-level `try/except` run at import time; the
+    bind is real whichever one the interpreter takes."""
+    code = ("try:\n"
+            "    import ujson as json\n"
+            "except ImportError:\n"
+            "    import json\n\n"
+            "payload = json.dumps({})\n")
+    assert _undefined_module_names(".py", code) == []
