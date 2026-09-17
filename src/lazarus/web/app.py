@@ -529,11 +529,11 @@ def create_app():
         """
         Ask the running stage to stop at its next safe point.
 
-        The machinery has always existed -- `Session.stop`, `Job.request_stop`
-        and the cooperative checks inside every long stage -- but nothing on
-        the page could reach it, so a fifteen-minute blueprint ran to the end
-        no matter what the user did. `stop()` is safe to call when nothing
-        runs: it answers with the "nothing is running" message instead.
+        The machinery is `Session.stop` and `Job.request_stop`, polled by each
+        worker at its safe points: the executor between instructions, the
+        install between commands, the proposal and blueprint between steps and
+        work units. `stop()` is safe to call when nothing runs: it answers
+        with the "nothing is running" message instead.
         """
         if not require_login():
             return jsonify({"error": "login"}), 401

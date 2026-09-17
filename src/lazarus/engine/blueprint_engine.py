@@ -44,6 +44,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import paths
@@ -52,6 +53,7 @@ from .proposal_engine import (
     _atomic_write,
     _contains,
     _PLACEHOLDERS,
+    _Stopped,
     iter_items,
     normalize_text,
 )
@@ -286,6 +288,18 @@ class Budget:
             self.spent += 1
             return True
 
+    def refund(self, calls: int = 1) -> None:
+        """
+        Give back the charge of a call that never reached the API.
+
+        Charges happen when a unit is submitted, not when its reply lands, so
+        a unit that is cancelled or skipped before its worker runs would
+        otherwise stay on the bill: the user reads `calls_used` as what the
+        build cost, and a stopped run must not pad it with work it did not do.
+        """
+        with self._lock:
+            self.spent = max(0, self.spent - max(0, int(calls)))
+
     def hit_quota(self) -> None:
         """Record one call the API refused outright."""
         with self._lock:
@@ -493,6 +507,7 @@ def _run_units(
     progress=None,
     label: str = "",
     retry_failed: bool = False,
+    should_stop: Callable[[], bool] | None = None,
 ) -> int:
     """
     Run a batch of independent work units.
@@ -501,6 +516,12 @@ def _run_units(
     runs on the main thread only, which is why no lock is needed around `data`.
     Every successful unit is checkpointed immediately, so an interrupt costs at
     most one unit of work.
+
+    `should_stop`, when given, is polled before each unit is submitted. A stop
+    request keeps every unit that already finished -- each one is checkpointed
+    -- and never submits another call: units still queued, submitted but not
+    yet started, are cancelled, so a stop lands within one wave of workers.
+    The caller resumes by running the same stage again.
     """
     pending, exhausted = [], []
     for key, payload in units:
@@ -526,19 +547,51 @@ def _run_units(
         # retries. Failing here costs nothing and keeps the run short.
         if budget.walled:
             raise AIError("skipped: the API is rate limiting")
+        # The pool can start a queued unit between a stop request and the
+        # cancel sweep; this check is what makes the stop airtight rather
+        # than probabilistic. The charge is returned by the completion loop.
+        if stopped():
+            raise _Stopped()
         return worker(payload)
+
+    def stopped() -> bool:
+        return bool(should_stop and should_stop())
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         futures = {}
         for key, payload in pending:
+            if stopped():
+                break
             if not budget.take():
                 break
             futures[pool.submit(guarded, payload)] = (key, payload)
 
+        if stopped():
+            # Units charged at submit but not yet started would burn calls
+            # for a run the user has already abandoned: cancel them and give
+            # their charges back.
+            for future in futures:
+                if future.cancel():
+                    budget.refund()
+
         for future in as_completed(futures):
+            if future.cancelled():
+                continue
+            if stopped():
+                # A stop that arrived while calls were in flight keeps every
+                # unit already finished and cancels the ones still queued.
+                for f in futures:
+                    if f.cancel():
+                        budget.refund()
             key, payload = futures[future]
             try:
                 result = future.result()
+            except _Stopped:
+                # The guard refused real work after a stop; nothing was
+                # called and this unit is neither done nor failed -- a rerun
+                # picks it up exactly as if it were new.
+                budget.refund()
+                continue
             except AIError as exc:
                 failures += 1
                 if _is_quota_error(exc):
@@ -583,6 +636,10 @@ def _run_units(
         # run knows which units are hopeless rather than retrying them blindly.
         data["progress"]["calls_used"] = budget.total
         save_blueprint(data, path)
+
+    if stopped() and progress:
+        progress(f"      stopped by request - {done}/{len(pending)} done, "
+                 f"rerun to finish the rest")
 
     if progress and label:
         progress(f"      {label}: {done}/{len(pending)}")
@@ -1941,7 +1998,8 @@ def _apply_rebuild(data: dict, unit: str, result) -> None:
         data["ui"] = result
 
 
-def repair(data: dict, budget: Budget, path: str, progress=None) -> int:
+def repair(data: dict, budget: Budget, path: str, progress=None,
+           should_stop: Callable[[], bool] | None = None) -> int:
     """Rewrite only the units validation flagged, telling each one exactly why."""
     issues = errors_of(data.get("validation") or {})
     if not issues:
@@ -1973,7 +2031,7 @@ def repair(data: dict, budget: Budget, path: str, progress=None) -> int:
 
     units = [(unit, (unit, notes)) for unit, notes in repairable]
     return _run_units(data, units, worker, apply_result, budget, path, progress,
-                      "repaired", retry_failed=True)
+                      "repaired", retry_failed=True, should_stop=should_stop)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -2039,12 +2097,18 @@ def build_blueprint(
     max_calls: int | None = None,
     only: str | None = None,
     progress=None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict:
     """
     Turn an approved proposal into a design model.
 
     Resumable by default: every unit already in `progress.completed` is skipped,
     so re-running after a quota failure costs only the work that is left.
+
+    `should_stop`, when given, is polled between stages, before each unit is
+    submitted and between repair rounds. A stop request returns the design as
+    it stands -- every finished unit is already checkpointed -- with whatever
+    units remain marked partial, so a rerun resumes instead of starting over.
     """
     def say(message: str):
         if progress:
@@ -2077,7 +2141,14 @@ def build_blueprint(
     def wanted(stage: str) -> bool:
         return only is None or only == stage
 
+    def stopped() -> bool:
+        return bool(should_stop and should_stop())
+
     def halted() -> bool:
+        if stopped():
+            say(f"\n  Stopped by request. {remaining_units(data)} unit(s) left "
+                f"- rerun to continue; nothing built so far is lost.")
+            return True
         if budget.walled:
             say(f"\n  The API is refusing every call. Stopped with "
                 f"{remaining_units(data)} units left - rerun when the quota "
@@ -2090,7 +2161,7 @@ def build_blueprint(
         return False
 
     # ── Stage 1: design context ───────────────────────────────────────
-    if wanted("context") and not is_done(data, "context"):
+    if wanted("context") and not is_done(data, "context") and not stopped():
         say("  [1/10] distilling the proposal into a design context...")
         if budget.take():
             try:
@@ -2108,13 +2179,16 @@ def build_blueprint(
                 raise
 
     if not data.get("design_context"):
+        if stopped():
+            return data
         if only in (None, "context"):
             raise AIError("no design context - nothing downstream can be built")
         say("  ! no design context yet; run without --only first")
         return data
 
     # ── Stage 2: architecture ─────────────────────────────────────────
-    if wanted("architecture") and not is_done(data, "architecture"):
+    if wanted("architecture") and not is_done(data, "architecture") \
+            and not stopped():
         say("  [2/10] laying out layers and modules...")
         if budget.take():
             try:
@@ -2242,8 +2316,10 @@ def build_blueprint(
         for round_number in range(1, MAX_REPAIR_ROUNDS + 1):
             if not errors_of(result) or budget.exhausted or budget.walled:
                 break
+            if stopped():
+                break
             say(f"          repair round {round_number}...")
-            if repair(data, budget, path, say) == 0:
+            if repair(data, budget, path, say, should_stop) == 0:
                 break
             result = validate(data)
             save_blueprint(data, path)
