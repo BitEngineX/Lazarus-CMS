@@ -50,7 +50,7 @@
   مدرک: `blueprint_engine.py:2032-2042` + `session.py:597-602` (zone-2 C1) • `session.py:841-847` + probe «فلگ ست شد، ۳۰/۳۰ واحد اجرا شد» (zone-3 C1) • `session.py:522-542,584-643` + `rg stopping` = ۰ در دو موتور (zone-4 C1) • ادعای متن: `chat.html:292,301-307` + `app.py:531-534`.
   شرح: پارامتر `should_stop` به `build_proposal` و `build_blueprint`/`_run_units`؛ چک پیش از submit هر unit و بین stageها؛ پاس‌دادن `job.stopping` از `_stage_reporter`؛ اصلاح ادعاهای متنی UI/docstring؛ تست: توقف وسط یک stage واقعی + resume بدون سوخت کال (checkpoint-per-unit موجود یعنی هیچ کاری نمی‌سوزد).
 
-- [ ] **T1.2 — مرز اعتماد «محتوای تولیدی ↔ پنل ادمین» + بستن مسیر خروج کلید** `Issue #—`
+- [x] **T1.2 — مرز اعتماد «محتوای تولیدی ↔ پنل ادمین» + بستن مسیر خروج کلید** `Issue #8` (PR #25 — origin جدا + CSP سخت + https/allowlist؛ memo ج۱۶ داخل PR)
   مدرک: `app.py:381-395,801-818` سروِ output با کوک ادمین + زنجیرهٔ `base.html:6` → `POST /api/save-api` → `app.py:642-649` (zone-4 C1-1) • `app.py:620-649` ارسال کلید فعال به هر URL — اثبات اجرایی به `attacker.example` (zone-4-crosscheck C2).
   شرح: سروِ خروجی تولیدی از origin/port جدا (الگوی موجود `runtime.py` برای 5100+) یا حداقل کوک `Path=/admin` + CSP سخت‌تر برای output؛ در `/api/test-model` و `/api/fetch-models` الزام `scheme=https` + هشدار UI «کلید به این URL می‌رود» (+ allowlist اختیاری دامنه در config).
 
