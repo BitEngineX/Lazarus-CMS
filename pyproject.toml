@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "tomli>=1.1.0; python_version < \"3.11\""]
 
 [project.scripts]
 lazarus = "lazarus.__main__:main"
