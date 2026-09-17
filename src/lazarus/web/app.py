@@ -6,6 +6,7 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path, PurePath
+from urllib.parse import urlparse
 
 import requests
 from flask import (Flask, jsonify, redirect, render_template, request, session,
@@ -49,6 +50,20 @@ POLL_LOG_LINES = 12
 # this set would grow forever for no purpose: the only question it answers is
 # "have I seen this id before?" and ids are never reused.
 RECORDED_MAX = 1000
+
+# Generated output lives on its own origin. `start_output_app` runs a second,
+# minimal Flask app for it in this port range -- above the generated
+# projects' own 5100-5199, below anything else Lazarus claims.
+OUTPUT_PORT_RANGE = (5200, 5299)
+
+# The CSP generated HTML is served with. The site's own scripts and styles
+# may run, but it gets no network (no fetch, no websockets, no beacons), no
+# form submission, no plugins and no framing: model-written content must be
+# able to render without being able to reach the admin plane or anyone else.
+OUTPUT_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
+              "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+              "connect-src 'none'; form-action 'none'; object-src 'none'; "
+              "base-uri 'none'; frame-ancestors 'none'")
 
 
 class _RecentSet:
@@ -164,24 +179,39 @@ class LoginGuard:
 
 
 class TokenBucket:
-    """Minimal in-memory token bucket, keyed by client identity."""
+    """Minimal in-memory token bucket, keyed by client identity.
 
-    def __init__(self, rate, capacity):
+    Buckets are bounded with the same pattern as `_RecentSet`: an identity no
+    request has touched lately falls off the oldest end, so a process that
+    lives for weeks cannot grow `_buckets` without limit -- 3000 probed IPs
+    used to mean 3000 live entries that were never reclaimed (zone-4 C2).
+    """
+
+    def __init__(self, rate, capacity, maxlen=RECORDED_MAX):
         self.rate = rate
         self.capacity = capacity
-        self._buckets = {}
+        self.maxlen = maxlen
+        self._buckets: "OrderedDict[str, tuple[float, float]]" = OrderedDict()
         self._lock = threading.Lock()
 
     def allow(self, key):
         now = time.time()
         with self._lock:
-            tokens, last = self._buckets.get(key, (self.capacity, now))
+            if key in self._buckets:
+                tokens, last = self._buckets[key]
+                self._buckets.move_to_end(key)  # recency: evict the idle, not the active
+            else:
+                tokens, last = self.capacity, now
             tokens = min(self.capacity, tokens + (now - last) * self.rate)
             if tokens >= 1:
                 self._buckets[key] = (tokens - 1, now)
-                return True
-            self._buckets[key] = (tokens, now)
-            return False
+                allowed = True
+            else:
+                self._buckets[key] = (tokens, now)
+                allowed = False
+            while len(self._buckets) > self.maxlen:
+                self._buckets.popitem(last=False)
+            return allowed
 
 
 def _safe_output_path(output_dir, filename):
@@ -232,13 +262,44 @@ def _saved_model(config, index):
     return entry if isinstance(entry, dict) else None
 
 
+def _key_destination_error(config, api_url):
+    """
+    Why the API key must not travel to `api_url`, or None when it may.
+
+    /api/test-model and /api/fetch-models are the two routes that put a key
+    into an outbound request's Authorization header with a URL the page
+    supplies -- the proven exfil path (the active key reached attacker.example
+    from a probe with an empty api_key, because the route fell back to the
+    saved one). The rule: https everywhere, plain http only for loopback
+    hosts -- a local Ollama or LM Studio is a legitimate provider -- and
+    anything else only if the operator named it in `api_url_allowlist`.
+    """
+    parsed = urlparse(api_url)
+    if parsed.scheme not in ("http", "https"):
+        return "فقط URL با http/https پذیرفته می‌شود"
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return "URL نامعتبر است"
+    allowlist = [h.lower() for h in (config.data.get("api_url_allowlist") or [])
+                 if isinstance(h, str)]
+    if parsed.scheme == "https":
+        if allowlist and host not in allowlist:
+            return (f"کلید API به این URL می‌رود؛ «{host}» در فهرست مجاز "
+                    "(api_url_allowlist) نیست")
+        return None
+    if host in ("localhost", "127.0.0.1", "::1") or host in allowlist:
+        return None
+    return ("کلید API به این URL می‌رود؛ ارسال کلید فقط به https، "
+            "میزبان محلی یا دامنهٔ مجاز در api_url_allowlist مجاز است")
+
+
 def _serve(path):
     ext = path.suffix.lower()
     ct = CONTENT_TYPES.get(ext, "application/octet-stream")
     headers = {"Content-Type": ct}
-    # CSP and nosniff for generated HTML
+    # Generated content is model-written: hard CSP + nosniff on every page.
     if ext == ".html":
-        headers["Content-Security-Policy"] = "default-src 'self'"
+        headers["Content-Security-Policy"] = OUTPUT_CSP
         headers["X-Content-Type-Options"] = "nosniff"
     # Serve SVG as download to prevent inline script execution
     if ext == ".svg":
@@ -246,6 +307,73 @@ def _serve(path):
     if ext in TEXT_EXT:
         return path.read_text("utf-8"), 200, headers
     return path.read_bytes(), 200, headers
+
+
+def create_output_app(output_dir):
+    """
+    The generated site's own origin: static output, nothing else.
+
+    Generated content is model-written while the admin plane holds the API
+    keys and the session cookie; serving both from one origin let a generated
+    page run same-origin JavaScript against the admin API and pull the CSRF
+    token out of an admin page (zone-4 C1-2). This app has no session, no
+    API and no secrets -- only files from `output_dir` -- and its CSP cuts
+    fetch and form submission outright, so a hostile page can render but
+    cannot call home, and the admin cookie it inevitably shares by host
+    buys it nothing: there is nothing here to authenticate to.
+    """
+    output_dir = Path(output_dir)
+    app = Flask(__name__)
+
+    @app.after_request
+    def hard_headers(response):
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @app.route("/")
+    def index():
+        index_file = output_dir / "index.html"
+        if index_file.is_file():
+            return _serve(index_file)
+        return "Nothing has been built yet.", 200
+
+    @app.route("/preview/<path:filename>")
+    def preview(filename):
+        path = _safe_output_path(output_dir, filename)
+        if path is None:
+            return "Not found", 404
+        return _serve(path)
+
+    @app.route("/<path:filename>")
+    def serve_file(filename):
+        path = _safe_output_path(output_dir, filename)
+        if path is None:
+            return "Not found", 404
+        return _serve(path)
+
+    return app
+
+
+def start_output_app(config, *, host="127.0.0.1") -> str:
+    """
+    Run the output app on its own port, in a daemon thread.
+
+    Returns the site's URL, or "" when no port was free -- in which case the
+    generated site is simply unreachable, not silently merged back into the
+    admin origin. Called from `__main__` at boot; the URL it returns is what
+    the admin app's templates link to.
+    """
+    from ..modules import runtime  # local: pulls the toolchain stack lazily
+    try:
+        port = runtime.free_port(*OUTPUT_PORT_RANGE)
+    except RuntimeError:
+        return ""
+    output_app = create_output_app(config.output_dir)
+    threading.Thread(
+        target=lambda: output_app.run(host=host, port=port, debug=False,
+                                      use_reloader=False),
+        daemon=True, name="lazarus-output").start()
+    return f"http://localhost:{port}/"
 
 
 def create_app():
@@ -339,8 +467,13 @@ def create_app():
 
         The page polls every couple of seconds and keeps polling until it sees
         a finished state, so without this the same reply would be appended to
-        the history on every poll that arrives after the job ends.
+        the history on every poll that arrives after the job ends. The id is
+        consumed only once there is real text for it: an empty reply (a job
+        that died before saying anything) must not burn the id, or the reply
+        a later poll or sweep would have collected is lost for good.
         """
+        if not text:
+            return
         if recorded.add(job_id):
             _remember("assistant", text)
 
@@ -378,6 +511,18 @@ def create_app():
         session entry a form's POST will be checked against."""
         return {"csrf_token": _csrf_token()}
 
+    @app.context_processor
+    def inject_output_url():
+        """Where generated sites live, for the templates that link to one.
+
+        The admin app never serves output itself (the trust boundary, T1.2),
+        so a link to a generated page has to point at the output origin that
+        `__main__` started at boot. Empty string when it did not -- the
+        templates then show the sites without a working link instead of
+        linking into an origin that does not exist.
+        """
+        return {"output_url": app.config.get("OUTPUT_URL", "")}
+
     @app.after_request
     def no_cache(response):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
@@ -390,21 +535,31 @@ def create_app():
 
     # ===== PUBLIC =====
 
+    def _list_output_sites(config):
+        """The generated pages, newest path first, for the listing pages."""
+        sites = []
+        if config.output_dir.exists():
+            for f in sorted(config.output_dir.rglob("*.html")):
+                rel = f.relative_to(config.output_dir).as_posix()
+                sites.append({"name": f.stem, "file": rel,
+                              "size": f.stat().st_size})
+        return sites
+
     @app.route("/")
     def index():
-        config = cfg()
-        index_file = config.output_dir / "index.html"
-        if index_file.is_file():
-            return _serve(index_file)
-        return render_template("index.html", sites=[])
+        return render_template("index.html", sites=_list_output_sites(cfg()))
 
     @app.route("/preview/<path:filename>")
     def preview(filename):
-        """Serve a generated file from the output dir (used by admin 'view')."""
-        path = _safe_output_path(cfg().output_dir, filename)
-        if path is None:
-            return "Not found", 404
-        return _serve(path)
+        """A generated file lives on the output origin, not here.
+
+        Kept as a redirect so old links and bookmarks land on the right
+        origin; the file itself is never served from the admin plane.
+        """
+        output_url = app.config.get("OUTPUT_URL", "")
+        if not output_url:
+            return "The output server is not running.", 503
+        return redirect(output_url + "preview/" + filename)
 
     # ===== FIRST-TIME SETUP =====
 
@@ -479,14 +634,8 @@ def create_app():
     def admin():
         if not require_login():
             return redirect(url_for("login"))
-        config = cfg()
-        sites = []
-        if config.output_dir.exists():
-            for f in sorted(config.output_dir.rglob("*.html")):
-                rel = f.relative_to(config.output_dir).as_posix()
-                sites.append({"name": f.stem, "file": rel, "size": f.stat().st_size})
-        return render_template("admin.html", sites=sites,
-                               config=config.public_data())
+        return render_template("admin.html", sites=_list_output_sites(cfg()),
+                               config=cfg().public_data())
 
     @app.route("/admin/chat")
     def admin_chat():
@@ -618,6 +767,11 @@ def create_app():
         api_key = data.get("api_key", "")
         if not api_url or not api_key:
             return jsonify({"error": "URL و Key الزامی است", "models": []})
+        # The key leaves the machine in this request's Authorization header,
+        # to a URL the page chose -- check the destination before it goes.
+        error = _key_destination_error(cfg(), api_url)
+        if error:
+            return jsonify({"error": error, "models": []})
         try:
             r = requests.get(api_url.rstrip("/") + "/models",
                              headers={"Authorization": f"Bearer {api_key}"},
@@ -654,6 +808,12 @@ def create_app():
             model = saved.get("name") or model
         if not api_url or not api_key:
             return jsonify({"ok": False, "error": "URL و Key الزامی است"})
+        # Same rule as fetch-models: whatever key this test would spend --
+        # the pasted one, or the active/saved one the fields fall back to --
+        # must not travel to a destination the config does not vouch for.
+        error = _key_destination_error(config, api_url)
+        if error:
+            return jsonify({"ok": False, "error": error})
         url = api_url.rstrip("/")
         if not url.endswith("/chat/completions"):
             url += "/chat/completions"
@@ -819,21 +979,6 @@ def create_app():
 
     @app.route("/user")
     def user_page():
-        config = cfg()
-        sites = []
-        if config.output_dir.exists():
-            sites = [{"name": f.stem,
-                      "file": f.relative_to(config.output_dir).as_posix()}
-                     for f in sorted(config.output_dir.rglob("*.html"))]
-        return render_template("index.html", sites=sites)
-
-    # ===== STATIC FILES (LAST - catch-all) =====
-
-    @app.route("/<path:filename>")
-    def serve_file(filename):
-        path = _safe_output_path(cfg().output_dir, filename)
-        if path is None:
-            return "Not found", 404
-        return _serve(path)
+        return render_template("index.html", sites=_list_output_sites(cfg()))
 
     return app
