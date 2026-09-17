@@ -57,8 +57,8 @@ def artifact(*parts: str) -> str:
     """
     A path inside the workspace. The directory is *not* created here.
 
-    Both writers in the engine (`proposal_engine._atomic_write` and
-    `compiler_engine._atomic_write`) already create their parent directory, so
+    Both writers in the engine (`lib.atomic_write`) already create their
+    parent directory, so
     doing it here too would mean merely importing the engine creates
     directories -- which would make `set_workspace` in a test leave litter in
     the real workspace.

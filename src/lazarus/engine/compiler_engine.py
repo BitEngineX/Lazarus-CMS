@@ -59,7 +59,7 @@ from . import isa
 from . import paths
 from . import profiles
 from .blueprint_engine import load_blueprint, validate
-from .proposal_engine import _atomic_write
+from .lib import atomic_write
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BLANK_PATH = paths.template("program_blank.json")
@@ -100,7 +100,7 @@ def load_program(path: str) -> dict:
 
 def save_program(data: dict, path: str) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
-    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False))
+    atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 # ══════════════════════════════════════════════════════════════════════

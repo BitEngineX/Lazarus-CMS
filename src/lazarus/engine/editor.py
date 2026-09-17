@@ -35,7 +35,7 @@ import os
 import shutil
 import time
 
-from .proposal_engine import _atomic_write
+from .lib import atomic_write
 
 # ══════════════════════════════════════════════════════════════════════
 #  What a path is not allowed to be
@@ -231,7 +231,7 @@ class Editor:
         self._entries.append({"op": op, "path": path, "backup": backup,
                               "at": _stamp()})
         os.makedirs(self._state_dir, exist_ok=True)
-        _atomic_write(self._journal_path,
+        atomic_write(self._journal_path,
                       json.dumps({"root": self.root, "entries": self._entries},
                                  indent=2, ensure_ascii=False))
         self._prune_backups()
@@ -289,7 +289,7 @@ class Editor:
         """The single point where bytes reach the disk."""
         backup = self._back_up(path, full)
         os.makedirs(os.path.dirname(full) or self.root, exist_ok=True)
-        _atomic_write(full, text)
+        atomic_write(full, text)
         self._record(op, path, backup)
 
     def create(self, path: str, text: str) -> str:
@@ -371,7 +371,7 @@ class Editor:
             undone.append(entry["path"])
 
         os.makedirs(self._state_dir, exist_ok=True)
-        _atomic_write(self._journal_path,
+        atomic_write(self._journal_path,
                       json.dumps({"root": self.root, "entries": self._entries},
                                  indent=2, ensure_ascii=False))
         return undone
@@ -398,7 +398,7 @@ class Editor:
             undone.append(entry["path"])
 
         os.makedirs(self._state_dir, exist_ok=True)
-        _atomic_write(self._journal_path,
+        atomic_write(self._journal_path,
                       json.dumps({"root": self.root, "entries": self._entries},
                                  indent=2, ensure_ascii=False))
         return undone

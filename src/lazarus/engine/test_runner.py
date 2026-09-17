@@ -31,14 +31,11 @@ import os
 import sys
 import time
 
-# The Windows console defaults to cp1252, which raises UnicodeEncodeError the
-# moment Persian or Arabic text is printed. Force UTF-8 so non-Latin proposals
-# can be displayed at all.
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-    except (AttributeError, OSError):
-        pass
+# The Windows console defaults to cp1252 and dies on Persian output; the
+# shared helper forces UTF-8 before anything prints.
+from . import lib
+
+lib.utf8_console()
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 OUTPUT_DIR = os.path.join(SCRIPT_DIR, "test_output")

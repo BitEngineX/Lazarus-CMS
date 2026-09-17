@@ -17,6 +17,11 @@ PROFILES = {
 
 DEFAULT = flask_react_sqlite.NAME
 
+# Re-exported so modules can read the protected set without reaching
+# into one profile's module by hand.
+LAUNCHER_FILE = flask_react_sqlite.LAUNCHER_FILE
+PROTECTED_FILES = flask_react_sqlite.PROTECTED_FILES
+
 
 def available() -> list[str]:
     """Every profile name, sorted - for argparse choices and error messages."""

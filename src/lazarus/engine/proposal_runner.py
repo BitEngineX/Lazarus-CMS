@@ -12,13 +12,11 @@ import os
 import sys
 import time
 
-# Without this the Windows console raises UnicodeEncodeError as soon as a
-# Persian or Arabic proposal is printed.
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-    except (AttributeError, OSError):
-        pass
+# The Windows console defaults to cp1252 and dies on Persian output; the
+# shared helper forces UTF-8 before anything prints.
+from . import lib
+
+lib.utf8_console()
 
 from . import paths
 from .blueprint_engine import (  # noqa: E402
