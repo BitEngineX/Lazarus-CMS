@@ -1,7 +1,7 @@
 """
 The toolchain: turning a generated tree into something that runs.
 
-Eighty-one model calls produce a repository. A repository is not a website --
+The build's model calls produce a repository. A repository is not a website --
 `backend/requirements.txt` lists packages nobody installed, `frontend/` holds
 JSX no browser can read. This module runs the four commands that close that
 gap, and copies the result where the preview route can serve it:
@@ -59,10 +59,6 @@ PUBLISH_MANIFEST = ".lazarus-publish.json"
 # How much of a failing command's output to keep. Enough to see the error,
 # bounded so an npm stack trace cannot fill the log.
 _OUTPUT_TAIL = 4000
-
-
-class ToolchainError(RuntimeError):
-    """Raised when a build step fails in a way the next step cannot survive."""
 
 
 class Step:
@@ -239,11 +235,13 @@ def publish(src: Path, output_dir: Path, *, job=None) -> Step:
     manifest_path = output_dir / PUBLISH_MANIFEST
 
     previous = projects.read_json(manifest_path, default={}) or {}
+    emptied: list[Path] = []      # dirs that held files now gone
     for relative in previous.get("files") or []:
         stale = output_dir / relative
         try:
             if stale.is_file() and _inside(output_dir, stale):
                 stale.unlink()
+                emptied.append(stale.parent)
         except OSError:
             pass
 
@@ -259,7 +257,7 @@ def publish(src: Path, output_dir: Path, *, job=None) -> Step:
         written.append(str(relative).replace("\\", "/"))
 
     projects.write_json(manifest_path, {"files": written})
-    _prune_empty(output_dir)
+    _prune_empty(emptied, output_dir)
     _log(job, f"published {len(written)} file(s) to {output_dir}")
     return Step("publish", True, f"{len(written)} files")
 
@@ -274,14 +272,28 @@ def _inside(base: Path, target: Path) -> bool:
     return base == target or base in target.parents
 
 
-def _prune_empty(root: Path) -> None:
-    """Remove directories a previous publish left behind, deepest first."""
-    for path in sorted(root.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-        if path.is_dir():
+def _prune_empty(dirs: list[Path], root: Path) -> None:
+    """
+    Remove directories a publish emptied, deepest first, walking up while a
+    parent is empty too.
+
+    Only directories that actually held published files are candidates. The
+    previous sweep rglob-ed the whole output tree and rdir-ed every empty
+    directory in it -- including one the user created for their own reasons.
+    The output dir serves the generated site, but it is not ours to tidy.
+    """
+    seen: set[Path] = set()
+    for start in sorted(set(dirs), key=lambda p: len(p.parts), reverse=True):
+        path = start
+        while path != root and path not in seen:
+            seen.add(path)
+            if not path.is_dir():
+                break
             try:
-                path.rmdir()
+                path.rmdir()          # succeeds only when empty
             except OSError:
-                pass  # not empty, which is the normal case
+                break                 # not empty, which is the normal case
+            path = path.parent
 
 
 # ══════════════════════════════════════════════════════════════════════

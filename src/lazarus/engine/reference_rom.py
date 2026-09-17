@@ -42,10 +42,7 @@ overrules. That is also on purpose - it is the stack-conflict path, and
 from __future__ import annotations
 
 import copy
-import json
-import os
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 # ────────────────────────────── small builders ──────────────────────────────
@@ -1165,20 +1162,6 @@ def blueprint() -> dict:
         "use_cases": _USE_CASES,
         "validation": {"status": "not run", "checked_at": None, "issues": []},
     })
-
-
-def write(path: str | None = None) -> str:
-    """Write the reference ROM to disk and return where it went.
-
-    Only for eyeballing it and for the `compiler_runner.py --blueprint` path.
-    The tests use `blueprint()` directly and never touch the filesystem.
-    """
-    target = path or os.path.join(SCRIPT_DIR, "test_output", "reference_rom.json")
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-    with open(target, "w", encoding="utf-8") as handle:
-        json.dump(blueprint(), handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
-    return target
 
 
 if __name__ == "__main__":

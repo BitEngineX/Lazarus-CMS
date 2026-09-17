@@ -185,7 +185,7 @@
 
 ## فاز ۶ — مرده‌زدایی، اعداد و اسناد (playbook فاز ۶)
 
-- [ ] **T6.1 — حذف مرده‌های تأییدشده (شمارش rg = ۰ یا فقط-تست)**
+- [x] **T6.1 — حذف مرده‌های تأییدشده (شمارش rg = ۰ یا فقط-تست)** `Issue #18` — PR #43
   مدرک: `executor.reset` (`executor.py:886-891`؛ فقط `test_executor.py:143`)، `USEFUL_KINDS` (`intake.py:50`)، `ToolchainError` (`toolchain.py:57`)، `projects.listing` (`projects.py:190`)، چهار متد Memory (`memory.py:63-86`)، `Job.tail` (`jobs.py:131`، فقط test)، `SCRIPT_DIR` (`blueprint_engine.py:59`)، شاخهٔ `fs:` اسمبلر (`assembler.py:1012-1016`)، `write()` در reference_rom (`:1170-1181`) (zone-1/2/3/4 + هر دو crosscheck).
   شرح: حذف با یک PR به‌همراه تست‌های وابسته؛ تصمیم سرنوشت `proposal_runner.py` (۵۱۵ خط + حافظهٔ سوم + واژگان واگرا — product یا حذف/انتقال به examples؛ پیوست ج سؤال ۱۲) در همین PR یا جدا.
 
@@ -193,11 +193,11 @@
   مدرک: `compiler_engine.py:949-979,1707-1720` + rule پروفایل `flask_react_sqlite.py:462-476` — از هیچ ورودی قابل دسترس نیست؛ session/app فقط standard/quick (zone-3 C2 + zone-4 C3 + سلف zone-1).
   شرح: حذف (~۴۰ خط + rule) یا اتصال به `/api/save-depth` — تصمیم جلسه (پیوست ج سؤال ۱۸)؛ تست‌های ناحیهٔ ۳ به‌روز شوند.
 
-- [ ] **T6.3 — پاک‌سازی اعداد افسانه‌ای**
+- [x] **T6.3 — پاک‌سازی اعداد افسانه‌ای** `Issue #18` — PR #43
   مدرک: «۸۱ دستور» در `assembler.py:4,91` • `conftest.py:8,112` • `executor.py:6,25` • «75 model calls» در `jobs.py:4` و `toolchain.py:4` — واقعیت: standard=۸۴/۲۷ opcode، quick=۴۷/۱۸ (سرشماری zone-1) (zone-1/2/3/4 + crosscheck‌ها).
   شرح: عدد ثابت از داک‌استرینگ‌ها حذف یا «per program.json»؛ چک templates و skills.md برای بقایای «۸۱»؛ منبع شمارش در docstring ارجاع شود.
 
-- [ ] **T6.4 — اسناد نادرست و بهداشت‌های وب کوچک**
+- [x] **T6.4 — اسناد نادرست و بهداشت‌های وب کوچک** `Issue #18` — PR #43
   مدرک: کامنت نویسندهٔ دومِ غلط (`paths.py:60-61`) • help گمراه‌کنندهٔ `--lenient` (`compiler_runner.py:241-242`) • docstring ناقص قفل/هم‌روندی (`blueprint_engine.py:500-501`) • `route /` همیشه `sites=[]` (`app.py:381-387`) • `_prune_empty` دایرکتوری‌های کاربر (`toolchain.py:270-277`) • skills.md بی‌خواننده (بدهی تاریخی worklog 3-c) (zone-1/2 + crosscheck‌ها).
   شرح: اصلاح/حذف تک‌تک؛ prune فقط داخل مسیرهای manifest؛ skills.md حذف یا خواننده بگیرد (تصمیم جلسه).
 

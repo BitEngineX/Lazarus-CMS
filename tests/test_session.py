@@ -550,7 +550,7 @@ def test_engine_log_lines_become_a_step_count():
     assert job.done == 1
     report("  [4/10] naming classes, one call per module...")
     assert (job.done, job.now) == (4, "naming classes, one call per module")
-    assert len(job.tail(10)) == 3, "an unnumbered line was dropped from the log"
+    assert len(job.snapshot()["log"]) == 3, "an unnumbered line was dropped from the log"
 
 
 def test_a_resumed_stage_never_reads_as_going_backwards():
