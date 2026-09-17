@@ -801,18 +801,30 @@ def _endpoint_index(bp: dict) -> dict[tuple[str, str], dict]:
     return index
 
 
-def _screen_endpoints(bp: dict, screen: dict) -> list[dict]:
-    """The endpoints a screen's `calls` entries actually name."""
+def _screen_endpoints(bp: dict, screen: dict) -> tuple[list[dict], list[str]]:
+    """
+    The endpoints a screen's `calls` entries actually name, plus the raw
+    calls that matched nothing.
+
+    The second half is the audit trail: a call that names no endpoint used
+    to be dropped silently here, and the page then invented an API route
+    the backend never had -- the 404 the first live build died of. The
+    caller reports the gap and hands the raw text to the page prompt
+    instead of letting it vanish.
+    """
     index = _endpoint_index(bp)
-    found = []
+    found: list[dict] = []
+    unmatched: list[str] = []
     for call in screen.get("calls") or []:
-        match = _CALL_RE.match(str(call))
-        if not match:
-            continue
-        endpoint = index.get((match.group(1).upper(), match.group(2)))
+        text = str(call).strip()
+        match = _CALL_RE.match(text)
+        endpoint = (index.get((match.group(1).upper(), match.group(2)))
+                    if match else None)
         if endpoint is not None and endpoint not in found:
             found.append(endpoint)
-    return found
+        elif endpoint is None and text:
+            unmatched.append(text)
+    return found, unmatched
 
 
 def _is_admin(screen: dict) -> bool:
@@ -918,7 +930,11 @@ def _select_frontend(bp: dict, profile, notes: Notes) -> list[dict]:
         name = profile.pascal(screen.get("name") or screen_id)
         components = [profile.pascal(c) for c in _component_names(screen)]
         custom = [c for c in components if c not in profile.BASE_COMPONENTS]
-        endpoints = _screen_endpoints(bp, screen)
+        endpoints, unmatched = _screen_endpoints(bp, screen)
+        if unmatched:
+            notes.gap(f"screen.{screen_id}",
+                      "call(s) matching no endpoint in the blueprint: "
+                      + ", ".join(unmatched))
         modules = sorted({_module_of(bp, _handler_class(e)) for e in endpoints})
 
         reads = ["const:profile"] + frozen + [f"rom:screen.{screen_id}"]
@@ -930,7 +946,8 @@ def _select_frontend(bp: dict, profile, notes: Notes) -> list[dict]:
             "EMIT_PAGE", f"frontend.page.{screen_id}", "frontend",
             file=profile.page_file(name),
             operands={"screen": screen_id, "route": screen.get("route"),
-                      "components": custom},
+                      "components": custom,
+                      **({"unmatched_calls": unmatched} if unmatched else {})},
             reads=reads,
             memory=[f"ram:page.{screen_id}"],
             goal=f"Write the {name} page for route {screen.get('route')}.",
@@ -1094,7 +1111,11 @@ def _select_admin(bp: dict, profile, notes: Notes) -> list[dict]:
     for screen_id in sorted(set(admin_screens) - claimed):
         screen = admin_screens[screen_id]
         name = profile.pascal(screen.get("name") or screen_id)
-        endpoints = _screen_endpoints(bp, screen)
+        endpoints, unmatched = _screen_endpoints(bp, screen)
+        if unmatched:
+            notes.gap(f"admin.{screen_id}",
+                      "call(s) matching no endpoint in the blueprint: "
+                      + ", ".join(unmatched))
         modules = sorted({_module_of(bp, _handler_class(e)) for e in endpoints})
         custom = [profile.pascal(c) for c in _component_names(screen)
                   if profile.pascal(c) not in profile.BASE_COMPONENTS]
@@ -1112,7 +1133,8 @@ def _select_admin(bp: dict, profile, notes: Notes) -> list[dict]:
             "EMIT_ADMIN_PAGE", f"admin.page.{screen_id}", "admin",
             file=f"{profile.FRONTEND}/src/admin/pages/{name}.jsx",
             operands={"screen": screen_id, "route": screen.get("route"),
-                      "outside_guard": gateway, "components": custom},
+                      "outside_guard": gateway, "components": custom,
+                      **({"unmatched_calls": unmatched} if unmatched else {})},
             reads=reads,
             memory=[f"ram:admin.page.{screen_id}"],
             goal=f"Write the {name} admin screen for route "
