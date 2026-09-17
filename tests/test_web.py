@@ -200,9 +200,21 @@ def test_login_with_wrong_password_fails(client):
 
 
 def test_logout_clears_session(auth_client):
+    """Sign-out is a POST with the CSRF token now (T5.2)."""
     assert auth_client.get("/admin").status_code == 200
-    auth_client.get("/logout")
+    r = auth_client.post("/logout", data={"csrf_token": auth_client.csrf_token})
+    assert r.status_code == 302
     assert auth_client.get("/admin").status_code == 302
+
+
+def test_logout_refuses_get_and_bare_post(auth_client):
+    """A GET link used to log the admin out. GET must never clear the
+    session now, and a POST without the token is 400."""
+    assert auth_client.get("/admin").status_code == 200
+    auth_client.get("/logout")                           # whatever it answers
+    assert auth_client.get("/admin").status_code == 200  # session survived
+    assert auth_client.post("/logout").status_code == 400
+    assert auth_client.get("/admin").status_code == 200  # still survived
 
 
 def test_login_rate_limited(client):
@@ -729,3 +741,51 @@ def test_stop_with_nothing_running_says_so(auth_client):
 
 def test_stop_requires_login(client):
     assert client.post("/api/stop", json={}).status_code == 401
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Auth hardening (T5.2): guard lock, timing, framing
+# ═══════════════════════════════════════════════════════════════════════
+
+def test_x_frame_options_on_every_response(client):
+    for path in ("/", "/admin/login", "/nope-not-here"):
+        assert client.get(path).headers["X-Frame-Options"] == "DENY"
+
+
+def test_login_guard_survives_concurrent_records(tmp_path):
+    """threaded=True meant two logins could read-modify-write the table."""
+    import threading
+
+    from lazarus.web.app import LoginGuard
+
+    guard = LoginGuard(path=tmp_path / "guard.json")
+
+    def hammer():
+        for _ in range(20):
+            guard.record("1.2.3.4")
+
+    threads = [threading.Thread(target=hammer) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(guard._attempts["1.2.3.4"]) == 160   # no lost updates
+
+
+def test_wrong_username_still_costs_a_pbkdf2(tmp_path, monkeypatch):
+    """A timing tell used to answer 'is this the username?' for free."""
+    import lazarus.core.config as config_module
+    from lazarus.core.config import Config
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    cfg = Config()
+    calls = []
+    real = config_module.hashlib.pbkdf2_hmac
+
+    def counting(*a, **kw):
+        calls.append(1)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(config_module.hashlib, "pbkdf2_hmac", counting)
+    assert cfg.login("wrong-user", "whatever123") is False
+    assert calls, "a wrong username must still burn one PBKDF2"

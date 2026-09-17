@@ -153,7 +153,7 @@
   مدرک: `SESSION_COOKIE_SECURE` ست نمی‌شود + اجرای فقط-HTTP با dev server (`app.py:250-251`، `__main__.py:76`) (zone-4 C3 + zone-4-crosscheck C2) • `trust_proxy=True` + XFF جعلی = باکت تازه (جدول امنیتی).
   شرح: فلگ شرطی (تشخیص scheme) + سند reverse proxy/TLS در README + سند سیاست trust_proxy (تصمیم: پیوست ج سؤال ۲۰).
 
-- [ ] **T5.2 — هاردنینگ auth و صفحات ادمین**
+- [x] **T5.2 — هاردنینگ auth و صفحات ادمین** (PR #36 — logout با POST+توکن، قفل LoginGuard، سوزاندن PBKDF2، X-Frame-Options)
   مدرک: `GET /logout` بدون CSRF (`app.py:452-455`) • `LoginGuard` بدون قفل روی threaded=True — اثبات با inspect (`app.py:96-154`) • تایمینگ username (`config.py:117-122`) • بدون X-Frame-Options (`app.py:372-377`) (zone-4 C3 + zone-4-crosscheck C2/C3).
   شرح: logout با POST+توکن؛ همان قفل TokenBucket برای LoginGuard؛ PBKDF2 روی هش الکی برای یکسان‌سازی تایمینگ؛ یک هدر در after_request.
 
