@@ -667,19 +667,16 @@ def _resolve(doc: object, pointer: str) -> object:
     return node
 
 
-def _stable(program: dict) -> str:
+def _canonical(program: dict) -> str:
     """
-    A program as comparable text, with the two clocks removed.
+    A program as comparable text: sorted keys, nothing masked.
 
-    Compiling is meant to be a pure function of the blueprint. `compiled_at`
-    and `checked_at` are the only fields that are not, so they are the only
-    ones nulled - blanking anything else would be hiding the failure this
-    check exists to find.
+    The compiler is a pure function of (blueprint, profile) and writes no
+    wall clock into the program, so this compares everything. Blanking any
+    field here would hide exactly the nondeterminism this check exists to
+    catch.
     """
-    clone = json.loads(json.dumps(program, ensure_ascii=False))
-    clone.get("source", {})["compiled_at"] = None
-    clone.get("validation", {})["checked_at"] = None
-    return json.dumps(clone, ensure_ascii=False, sort_keys=True)
+    return json.dumps(program, ensure_ascii=False, sort_keys=True)
 
 
 def test_compiler_offline() -> None:
@@ -721,7 +718,7 @@ def test_compiler_offline() -> None:
            program["validation"]["status"] == "ok",
            "; ".join(program["validation"]["issues"][:2]))
     record("compiling twice gives byte-identical programs",
-           _stable(program) == _stable(ce.compile_blueprint(reference_rom.blueprint())))
+           _canonical(program) == _canonical(ce.compile_blueprint(reference_rom.blueprint())))
     record("addresses are contiguous from zero",
            [i["addr"] for i in ins] == list(range(len(ins))))
     record("every instruction carries a token estimate",
@@ -907,7 +904,7 @@ def test_compiler_offline() -> None:
     path = os.path.join(OUTPUT_DIR, "_program_reference.json")
     ce.save_program(program, path)
     reloaded = ce.load_program(path)
-    record("a saved program reloads unchanged", _stable(reloaded) == _stable(program))
+    record("a saved program reloads unchanged", _canonical(reloaded) == _canonical(program))
     record("the saved program still passes every ISA check",
            not isa.validate_program(reloaded["instructions"]))
     record("the program disassembles to a readable call list",
