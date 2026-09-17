@@ -42,6 +42,7 @@ where = ["src"]
 # see `engine/paths.py`, which draws exactly that line.
 lazarus = [
     "web/templates/*.html",
+    "web/static/fonts/*",
     "skills.md",
     "engine/json/*_blank.json",
 ]

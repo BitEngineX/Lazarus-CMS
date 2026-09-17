@@ -3,7 +3,6 @@
   "source": {
     "blueprint_path": null,
     "project_name": null,
-    "compiled_at": null,
     "compiler_version": null
   },
   "target": {
@@ -26,7 +25,6 @@
   },
   "validation": {
     "status": "not run",
-    "checked_at": null,
     "issues": []
   }
 }

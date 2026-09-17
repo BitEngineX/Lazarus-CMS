@@ -115,6 +115,11 @@ class LoginGuard:
     proxy-aware: when the operator has set `trust_proxy` in the config, the
     client identity comes from X-Forwarded-For instead of the socket address
     (which would be the proxy's for every user).
+
+    One lock guards the attempt table: Flask answers requests on threads
+    (threaded=True), and two simultaneous logins used to read-modify-write
+    the same dict -- a lost failure here is a lost attempt the attacker gets
+    for free (T5.2).
     """
 
     def __init__(self, max_attempts=LOGIN_MAX_ATTEMPTS, window=LOGIN_WINDOW,
@@ -122,6 +127,7 @@ class LoginGuard:
         self.max_attempts = max_attempts
         self.window = window
         self.path = path or (Path.home() / ".lazarus" / "guard.json")
+        self._lock = threading.Lock()
         self._attempts = self._load()
 
     def _load(self):
@@ -154,40 +160,58 @@ class LoginGuard:
                 del self._attempts[ip]
 
     def is_limited(self, ip):
-        recent = [t for t in self._attempts.get(ip, [])
-                  if time.time() - t < self.window]
-        self._attempts[ip] = recent
-        return len(recent) >= self.max_attempts
+        with self._lock:
+            recent = [t for t in self._attempts.get(ip, [])
+                      if time.time() - t < self.window]
+            self._attempts[ip] = recent
+            return len(recent) >= self.max_attempts
 
     def record(self, ip):
-        self._attempts.setdefault(ip, []).append(time.time())
-        self._prune()
-        self._save()
+        with self._lock:
+            self._attempts.setdefault(ip, []).append(time.time())
+            self._prune()
+            self._save()
 
     def reset(self, ip):
-        self._attempts.pop(ip, None)
-        self._save()
+        with self._lock:
+            self._attempts.pop(ip, None)
+            self._save()
 
 
 class TokenBucket:
-    """Minimal in-memory token bucket, keyed by client identity."""
+    """Minimal in-memory token bucket, keyed by client identity.
 
-    def __init__(self, rate, capacity):
+    Buckets are bounded with the same pattern as `_RecentSet`: an identity no
+    request has touched lately falls off the oldest end, so a process that
+    lives for weeks cannot grow `_buckets` without limit -- 3000 probed IPs
+    used to mean 3000 live entries that were never reclaimed (zone-4 C2).
+    """
+
+    def __init__(self, rate, capacity, maxlen=RECORDED_MAX):
         self.rate = rate
         self.capacity = capacity
-        self._buckets = {}
+        self.maxlen = maxlen
+        self._buckets: "OrderedDict[str, tuple[float, float]]" = OrderedDict()
         self._lock = threading.Lock()
 
     def allow(self, key):
         now = time.time()
         with self._lock:
-            tokens, last = self._buckets.get(key, (self.capacity, now))
+            if key in self._buckets:
+                tokens, last = self._buckets[key]
+                self._buckets.move_to_end(key)  # recency: evict the idle, not the active
+            else:
+                tokens, last = self.capacity, now
             tokens = min(self.capacity, tokens + (now - last) * self.rate)
             if tokens >= 1:
                 self._buckets[key] = (tokens - 1, now)
-                return True
-            self._buckets[key] = (tokens, now)
-            return False
+                allowed = True
+            else:
+                self._buckets[key] = (tokens, now)
+                allowed = False
+            while len(self._buckets) > self.maxlen:
+                self._buckets.popitem(last=False)
+            return allowed
 
 
 def _safe_output_path(output_dir, filename):
@@ -479,8 +503,13 @@ def create_app():
 
         The page polls every couple of seconds and keeps polling until it sees
         a finished state, so without this the same reply would be appended to
-        the history on every poll that arrives after the job ends.
+        the history on every poll that arrives after the job ends. The id is
+        consumed only once there is real text for it: an empty reply (a job
+        that died before saying anything) must not burn the id, or the reply
+        a later poll or sweep would have collected is lost for good.
         """
+        if not text:
+            return
         if recorded.add(job_id):
             _remember("assistant", text)
 
@@ -535,6 +564,9 @@ def create_app():
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
+        # The admin plane is not embeddable: clickjacking a logged-in panel
+        # gets nothing else to work with (T5.2).
+        response.headers["X-Frame-Options"] = "DENY"
         return response
 
     @app.errorhandler(500)
@@ -638,8 +670,15 @@ def create_app():
             return render_template("login.html", error="نام کاربری یا پسورد اشتباه است")
         return render_template("login.html", error=None)
 
-    @app.route("/logout")
+    @app.route("/logout", methods=["POST"])
     def logout():
+        """Sign out. POST only, with the CSRF token (T5.2).
+
+        A GET link let any page -- or a generated one, or an email preview --
+        log the admin out with an <img src>. As a state-changing POST it is
+        already covered by csrf_protect, so only this app's own forms reach
+        it.
+        """
         session.clear()
         return redirect(url_for("index"))
 

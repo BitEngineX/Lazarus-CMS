@@ -48,11 +48,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from ..engine.profiles import LAUNCHER_FILE
 from . import projects
 from .toolchain import Step, run_command, venv_python
 
 # Where the launcher and its pid file live inside the generated tree.
-SERVE_FILE = "serve.py"
+SERVE_FILE = LAUNCHER_FILE
 PIDFILE = ".lazarus-serve.json"
 
 # Seconds of SIGTERM before SIGKILL, for a stop that holds only a PID (the

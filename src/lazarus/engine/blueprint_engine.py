@@ -47,16 +47,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import paths
-from .lib import STATS, AIError, ask_json
-from .proposal_engine import (
-    _atomic_write,
-    _contains,
-    _PLACEHOLDERS,
-    iter_items,
-    normalize_text,
-)
+from .lib import (AIError, PLACEHOLDERS, STATS, ask_json, atomic_write,
+                   contains)
+from .proposal_engine import iter_items, normalize_text
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BLUEPRINT_PATH = paths.artifact("blueprint.json")
 BLANK_PATH = paths.template("blueprint_blank.json")
 
@@ -82,6 +76,17 @@ QUOTA_WALL = int(os.environ.get("LAZARUS_BP_QUOTA_WALL", "3"))
 
 _QUOTA_MARKS = ("429", "rate limit", "ratelimit", "usagelimit",
                 "quota", "too many requests")
+
+
+class BudgetSkipped(AIError):
+    """
+    A unit that never reached the API because the wall was already up.
+
+    It is an AIError so every existing quota handling keeps working, and it
+    is its own type so the completion loop can tell "skipped before any call"
+    apart from "refused after real retries": only the first gets its charge
+    refunded -- the second genuinely spent the attempt.
+    """
 
 
 def _is_quota_error(exc: object) -> bool:
@@ -165,7 +170,7 @@ def load_blueprint(path: str = BLUEPRINT_PATH) -> dict:
 
 def save_blueprint(data: dict, path: str = BLUEPRINT_PATH) -> None:
     data["progress"]["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False))
+    atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def is_done(data: dict, unit: str) -> bool:
@@ -285,6 +290,18 @@ class Budget:
                 return False
             self.spent += 1
             return True
+
+    def refund(self, calls: int = 1) -> None:
+        """
+        Give back the charge of a call that never reached the API.
+
+        Charges happen when a unit is submitted, not when its reply lands, so
+        a unit the quota wall skips would otherwise stay on the bill: the user
+        reads `calls_used` as what the build cost, and a skipped unit is not
+        work the build paid for. (Probe: 6 real calls billed as 20.)
+        """
+        with self._lock:
+            self.spent = max(0, self.spent - max(0, int(calls)))
 
     def hit_quota(self) -> None:
         """Record one call the API refused outright."""
@@ -497,10 +514,13 @@ def _run_units(
     """
     Run a batch of independent work units.
 
-    `worker(payload)` runs in a thread and may raise AIError. `apply_result`
-    runs on the main thread only, which is why no lock is needed around `data`.
-    Every successful unit is checkpointed immediately, so an interrupt costs at
-    most one unit of work.
+    `worker(payload)` runs in a pool thread and may raise AIError.
+    `apply_result` runs on the caller's thread, and that single-writer
+    arrangement is what keeps `data` coherent without a lock: the pool
+    threads only read, and each unit reads slices disjoint from whatever is
+    being applied at that moment. It is not the GIL doing the protecting.
+    Every successful unit is checkpointed immediately, so an interrupt costs
+    at most one unit of work.
     """
     pending, exhausted = [], []
     for key, payload in units:
@@ -523,9 +543,10 @@ def _run_units(
 
     def guarded(payload):
         # Once the wall is up every call returns the same 429 after five
-        # retries. Failing here costs nothing and keeps the run short.
+        # retries. Failing here costs nothing and keeps the run short; the
+        # completion loop refunds the charge taken at submit.
         if budget.walled:
-            raise AIError("skipped: the API is rate limiting")
+            raise BudgetSkipped("skipped: the API is rate limiting")
         return worker(payload)
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
@@ -539,6 +560,15 @@ def _run_units(
             key, payload = futures[future]
             try:
                 result = future.result()
+            except BudgetSkipped:
+                # Skipped before any call was made: the submit-time charge
+                # comes back off the bill, the attempt counter stays at zero
+                # and a later run retries the unit as if it were new.
+                budget.refund()
+                stalled += 1
+                mark_failed(data, key, "skipped: the API is rate limiting",
+                            transient=True)
+                continue
             except AIError as exc:
                 failures += 1
                 if _is_quota_error(exc):
@@ -1742,7 +1772,7 @@ def _check_contracts(data: dict, issues: list) -> None:
             if len(description.strip()) < 20:
                 _issue(issues, unit, "empty_description",
                        f'{entry["id"]}.{name} has no real description')
-            hit = _contains(description, _PLACEHOLDERS)
+            hit = contains(description, PLACEHOLDERS)
             if hit:
                 _issue(issues, unit, "placeholder",
                        f'{entry["id"]}.{name} description says "{hit}" instead of deciding')
@@ -1910,7 +1940,12 @@ def _rebuild(data: dict, unit: str, notes: str):
         return build_tables(data, _table_batches(data)[int(rest)], notes)
 
     if kind == "api":
-        module = next(m for m in data["architecture"]["modules"] if m["id"] == rest)
+        # A bare next() that exhausts its iterator raises StopIteration, which
+        # sails past every `except AIError` net on the way up. Say what broke.
+        module = next((m for m in data["architecture"]["modules"]
+                       if m["id"] == rest), None)
+        if module is None:
+            raise AIError(f"unknown module {rest}")
         return build_api(data, module, notes)
 
     if kind == "usecases":
@@ -1933,7 +1968,11 @@ def _apply_rebuild(data: dict, unit: str, result) -> None:
     elif kind == "tables":
         _apply_tables(data, _table_batches(data)[int(rest)], result)
     elif kind == "api":
-        module = next(m for m in data["architecture"]["modules"] if m["id"] == rest)
+        module = next((m for m in data["architecture"]["modules"]
+                       if m["id"] == rest), None)
+        if module is None:
+            # Lands in _run_units' unusable-reply net, not StopIteration.
+            raise KeyError(f"unknown module {rest}")
         _apply_api(data, module, result)
     elif kind == "usecases":
         _apply_use_cases(data, _usecase_batches(data)[int(rest)], result)
@@ -2091,6 +2130,17 @@ def build_blueprint(
 
     # ── Stage 1: design context ───────────────────────────────────────
     if wanted("context") and not is_done(data, "context"):
+        # The same gate `_run_units` applies to every batch stage: a unit that
+        # has failed MAX_UNIT_ATTEMPTS times is a prompt the model cannot
+        # answer, and retrying it on every resume burns calls without
+        # changing anything. `exhausted_units` reports it, so the caller sees
+        # "keeps failing" instead of mistaking it for a quota wall, and a
+        # forced retry (--retry-failed, or answering again on the web) still
+        # clears the counter.
+        if attempts_on(data, "context") >= MAX_UNIT_ATTEMPTS:
+            say(f"  ! context keeps failing ({attempts_on(data, 'context')} "
+                f"attempts) - skipped; --retry-failed to force another try")
+            return data
         say("  [1/10] distilling the proposal into a design context...")
         if budget.take():
             try:
@@ -2109,12 +2159,25 @@ def build_blueprint(
 
     if not data.get("design_context"):
         if only in (None, "context"):
+            if budget.exhausted:
+                # The context was never built because the cap was reached
+                # before its call -- not because the model returned nothing.
+                raise AIError(
+                    f"budget of {budget.max_calls} calls was spent before the "
+                    f"design context could be built - rerun to continue")
             raise AIError("no design context - nothing downstream can be built")
         say("  ! no design context yet; run without --only first")
         return data
 
     # ── Stage 2: architecture ─────────────────────────────────────────
     if wanted("architecture") and not is_done(data, "architecture"):
+        # Same gate as stage 1: a hopeless architecture prompt must not be
+        # re-bought on every resume.
+        if attempts_on(data, "architecture") >= MAX_UNIT_ATTEMPTS:
+            say(f"  ! architecture keeps failing "
+                f"({attempts_on(data, 'architecture')} attempts) - skipped; "
+                f"--retry-failed to force another try")
+            return data
         say("  [2/10] laying out layers and modules...")
         if budget.take():
             try:

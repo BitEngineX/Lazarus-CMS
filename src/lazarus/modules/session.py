@@ -19,7 +19,7 @@ Classification therefore happens in one state only. In `idle`,
 "تو کی هستی", thanks -- is answered from `intake.canned()` with **no API call
 at all**. In the review states a local yes/no match is enough.
 
-*Only stable states are written to disk.* A build takes seventy-five calls and
+*Only stable states are written to disk.* A build takes many paid calls and
 a `proposing` state persisted across a crash would leave the conversation
 wedged in a stage no thread is working on. What is running is the job
 registry's business, and `handle()` asks it before doing anything else -- which

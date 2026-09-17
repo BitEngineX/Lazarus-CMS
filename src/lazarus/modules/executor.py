@@ -3,7 +3,7 @@ The executor: the machine that runs a compiled program.
 
 Everything before this is preparation. `intake` decides a request is real,
 `proposal_engine` turns it into a brief, `blueprint_engine` turns that into a
-specification, `compiler_engine` turns that into eighty-one instructions, and
+specification, `compiler_engine` turns that into the program's instructions, and
 `assembler` turns one instruction into one sendable prompt. None of it writes a
 line of the project. This module is the part that does:
 
@@ -22,7 +22,7 @@ models still open with a paragraph about what they are about to do. What comes
 back is written to disk verbatim, so a paragraph of English at the top of
 `app.py` is a syntax error. The reply is cut down to the file.
 
-*Checking that costs nothing.* Sixty-five of the eighty-one instructions carry
+*Checking that costs nothing.* Most of the program's instructions carry
 a list of substrings the file must contain. Python and JSON files get parsed
 outright. A file that fails is asked for once more with the failure named,
 which is far cheaper than finding out at `npm run build`.
@@ -33,7 +33,7 @@ finished is fit to build on.
 
 *Resume.* Every instruction's status is written to `program.json` as it
 finishes. A build that dies at instruction 60 -- quota, network, a closed
-laptop -- resumes at 60 rather than at 1. At roughly seventy-five paid calls a
+laptop -- resumes at 60 rather than at 1. At tens of paid calls per
 build, this is not a nicety.
 """
 
@@ -396,7 +396,7 @@ class Executor:
     Runs one compiled program into one project directory.
 
     `ask` is injected rather than imported so the whole loop can be exercised
-    against a stub: a test drives all eighty-one instructions and writes a real
+    against a stub: a test drives every instruction in the program and writes a real
     project tree without spending a call.
     """
 
@@ -1045,11 +1045,3 @@ def _undefined_module_names(ext: str, code: str) -> list[str]:
                 continue
             missing.append(f"{name.id} (undefined at module level)")
     return missing
-
-
-def reset(program: dict) -> dict:
-    """Mark every instruction pending again, for a rebuild from scratch."""
-    for instruction in program.get("instructions") or []:
-        instruction["status"] = PENDING
-        instruction.pop("note", None)
-    return program

@@ -79,6 +79,12 @@ FRONTEND = "frontend"
 TOKENS_FILE = f"{FRONTEND}/src/styles/tokens.css"
 UI_CONTRACT_FILE = f"{FRONTEND}/src/ui/contract.md"
 
+# The launcher and the two design files that no layer may rewrite: the
+# single copy of the fact, imported by the repair budget and the runtime
+# instead of being retyped there.
+LAUNCHER_FILE = "serve.py"
+PROTECTED_FILES = (LAUNCHER_FILE, TOKENS_FILE, UI_CONTRACT_FILE)
+
 
 def model_file(class_name: str) -> str:
     return f"{BACKEND}/models/{snake(class_name)}.py"

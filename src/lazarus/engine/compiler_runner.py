@@ -31,13 +31,11 @@ import json
 import os
 import sys
 
-# The Windows console defaults to cp1252 and raises UnicodeEncodeError the
-# moment a Persian project name is printed.
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-    except (AttributeError, OSError):
-        pass
+# The Windows console defaults to cp1252 and dies on Persian output; the
+# shared helper forces UTF-8 before anything prints.
+from . import lib
+
+lib.utf8_console()
 
 from . import isa
 from . import paths  # noqa: E402
@@ -66,7 +64,7 @@ def show_report(program: dict) -> None:
           f'| {report["checks"]} checks')
     print(f'  ~{report["est_tokens"]:,} output tokens across the whole build')
 
-    order = ["bootstrap", "data", "backend", "frontend", "admin", "release"]
+    order = list(isa.SECTIONS)
     line = "  ".join(f'{name}:{report["sections"][name]}'
                      for name in order if name in report["sections"])
     print(f"  {line}")
@@ -239,7 +237,9 @@ def main() -> None:
                         choices=profiles.available(),
                         help="target stack profile")
     parser.add_argument("--lenient", action="store_true",
-                        help="write the program even when validation fails")
+                        help="compile even when the blueprint's own recorded "
+                             "validation reports errors; they will surface in "
+                             "the generated code instead of here")
     parser.add_argument("--disassemble", action="store_true",
                         help="print the saved program as a call list and exit")
     parser.add_argument("--verbose", action="store_true",

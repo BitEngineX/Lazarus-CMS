@@ -128,7 +128,7 @@ def test_a_failed_write_leaves_the_previous_bytes_whole(ed, monkeypatch):
     def explode(full, text):
         raise OSError("disk went away mid-write")
 
-    monkeypatch.setattr(editor_mod, "_atomic_write", explode)
+    monkeypatch.setattr(editor_mod, "atomic_write", explode)
     with pytest.raises(OSError):
         ed.overwrite("a.txt", "half\nwritten")
 

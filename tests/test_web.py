@@ -200,9 +200,21 @@ def test_login_with_wrong_password_fails(client):
 
 
 def test_logout_clears_session(auth_client):
+    """Sign-out is a POST with the CSRF token now (T5.2)."""
     assert auth_client.get("/admin").status_code == 200
-    auth_client.get("/logout")
+    r = auth_client.post("/logout", data={"csrf_token": auth_client.csrf_token})
+    assert r.status_code == 302
     assert auth_client.get("/admin").status_code == 302
+
+
+def test_logout_refuses_get_and_bare_post(auth_client):
+    """A GET link used to log the admin out. GET must never clear the
+    session now, and a POST without the token is 400."""
+    assert auth_client.get("/admin").status_code == 200
+    auth_client.get("/logout")                           # whatever it answers
+    assert auth_client.get("/admin").status_code == 200  # session survived
+    assert auth_client.post("/logout").status_code == 400
+    assert auth_client.get("/admin").status_code == 200  # still survived
 
 
 def test_login_rate_limited(client):
@@ -403,12 +415,18 @@ def test_admin_activity_says_only_what_is_known(auth_client):
     assert "Signed in as" in page
 
 
+def _load_pyproject():
+    """Parse pyproject.toml with the stdlib parser (tomli on Python < 3.11)."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10 -- official backport, see dev extras
+        import tomli as tomllib
+    return tomllib
+
+
 def test_packaged_version_matches_the_module():
     """pyproject declares the version dynamically, so it cannot drift."""
-    try:
-        import tomllib  # Python 3.11+
-    except ModuleNotFoundError:  # Python 3.10
-        import tomli as tomllib
+    tomllib = _load_pyproject()
     from pathlib import Path
 
     import lazarus
@@ -421,6 +439,22 @@ def test_packaged_version_matches_the_module():
     assert data["tool"]["setuptools"]["dynamic"]["version"] == {
         "attr": "lazarus.__version__"}
     assert lazarus.__version__
+
+
+def test_tomli_backport_is_pinned_for_python_310():
+    """Regression lock for the 3.10 CI matrix (#50): removing the conditional
+    tomli pin from the dev extras would re-break `import tomllib` fallbacks
+    on the lowest supported interpreter, silently, on every machine >= 3.11."""
+    tomllib = _load_pyproject()
+    from pathlib import Path
+
+    import lazarus
+
+    root = Path(lazarus.__file__).resolve().parents[2]
+    data = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))
+    dev = data["project"]["optional-dependencies"]["dev"]
+    pins = [d for d in dev if "tomli" in d and 'python_version < "3.11"' in d]
+    assert pins, "dev extras lost the tomli backport pin -- 3.10 suite breaks again"
 
 
 # ===== chat guard =====
@@ -539,6 +573,44 @@ def test_saved_model_test_is_guarded_too(auth_client, app_ctx, monkeypatch):
     r = _post_json(auth_client, "/api/test-model", {"model_index": 0})
     assert r.get_json()["ok"] is False
     assert "کلید" in r.get_json()["error"]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  State hygiene (T5.5): bounded buckets, honest sweeps
+# ═══════════════════════════════════════════════════════════════════════
+
+def test_token_bucket_is_bounded():
+    """3000 probed IPs used to mean 3000 live buckets that were never freed."""
+    from lazarus.web.app import TokenBucket
+
+    bucket = TokenBucket(rate=1000.0, capacity=10, maxlen=100)
+    for i in range(150):
+        bucket.allow(f"ip-{i}")
+    assert len(bucket._buckets) <= 100
+    assert bucket.allow("ip-0") is True   # still works: a seen key refills
+
+
+def test_finished_job_pool_is_pruned():
+    """_prune ran only in start(); an idle process never shrank its pool."""
+    import time
+
+    from lazarus.modules import jobs as jobs_mod
+
+    registry = jobs_mod.Registry()
+    for i in range(jobs_mod._KEEP_FINISHED + 4):
+        registry.start(f"kind-{i}", lambda job: "ok")
+        while registry.active() is not None:
+            time.sleep(0.01)
+    assert len(registry.finished()) <= jobs_mod._KEEP_FINISHED
+
+
+def test_sweep_records_no_empty_lines(auth_client):
+    """A reply-less job must not become an empty line in the transcript."""
+    _finish("blueprint", {"status": "done", "files": [], "response": ""})
+    auth_client.get("/api/chat-history")
+    history = auth_client.get("/api/chat-history").get_json()["history"]
+    assert not any(m["role"] == "assistant" and m["content"] == ""
+                   for m in history)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -694,6 +766,52 @@ def test_stop_requires_login(client):
 
 
 # ═══════════════════════════════════════════════════════════════════════
+#  Auth hardening (T5.2): guard lock, timing, framing
+# ═══════════════════════════════════════════════════════════════════════
+
+def test_x_frame_options_on_every_response(client):
+    for path in ("/", "/admin/login", "/nope-not-here"):
+        assert client.get(path).headers["X-Frame-Options"] == "DENY"
+
+
+def test_login_guard_survives_concurrent_records(tmp_path):
+    """threaded=True meant two logins could read-modify-write the table."""
+    import threading
+
+    from lazarus.web.app import LoginGuard
+
+    guard = LoginGuard(path=tmp_path / "guard.json")
+
+    def hammer():
+        for _ in range(20):
+            guard.record("1.2.3.4")
+
+    threads = [threading.Thread(target=hammer) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(guard._attempts["1.2.3.4"]) == 160   # no lost updates
+
+
+def test_wrong_username_still_costs_a_pbkdf2(tmp_path, monkeypatch):
+    """A timing tell used to answer 'is this the username?' for free."""
+    import lazarus.core.config as config_module
+    from lazarus.core.config import Config
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    cfg = Config()
+    calls = []
+    real = config_module.hashlib.pbkdf2_hmac
+
+    def counting(*a, **kw):
+        calls.append(1)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(config_module.hashlib, "pbkdf2_hmac", counting)
+    assert cfg.login("wrong-user", "whatever123") is False
+    assert calls, "a wrong username must still burn one PBKDF2"
+
 #  The error catalog (T5.4): bounded messages, tracebacks stay server-side
 # ═══════════════════════════════════════════════════════════════════════
 

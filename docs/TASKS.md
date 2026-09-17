@@ -62,7 +62,7 @@
   مدرک: `runtime.py:236-243,491-515` (zone-4 C1-2) • شاخهٔ pidfile فقط SIGTERM: `runtime.py:502-512` (zone-4 C3) • `free_port` TOCTOU و `_alive` بدون هویت: `runtime.py:186-203` (zone-4-crosscheck C3).
   شرح: توکن تصادفی در pidfile + صحه‌گذاری `/proc/<pid>/cmdline` پیش از `killpg`؛ زنجیرهٔ SIGTERM→wait→SIGKILL؛ تست PID بازیافت‌شده (حفرهٔ پوشش‌شده در `test_runtime_repair.py:345-350` نبود).
 
-- [ ] **T1.5 — قفل رگرسیون CSRF و امنیت وب** `Issue #—`
+- [x] **T1.5 — قفل رگرسیون CSRF و امنیت وب** `Issue [#11](https://github.com/MohannaFateh/Lazarus-CMS/issues/11)` — PR [#21](https://github.com/MohannaFateh/Lazarus-CMS/pull/21) (۲۳۶ سبز؛ قفل exfil = xfail پیونده‌خورده با #8 تا merge شدن T1.2)
   مدرک: mutation-proven: حذف کامل `csrf_protect` (`app.py:276-297`) → هر ۴۵ تست وب سبز (zone-4-crosscheck C2) • شکاف‌های پوشش: ردّ CSRF، فلگ‌های کوکی، 429 چت، exfil، ۵ روت بی‌تست (zone-4 C2 + جدول سلامت tests).
   شرح: ۴ تست منفی — POST احرازشده بدون توکن→400، فلگ‌های کوکی، 429 یازدهمین پیام چت، «کلید فعال به URL بیرونی نمی‌رود»؛ + پوشش ۵ روت بی‌هیچ تست: `/api/save-depth` `/api/stats` `/api/fetch-models` `/api/remove-model` `/api/save-username`.
 
@@ -74,11 +74,11 @@
 
 ## فاز ۲ — گاردهای رگرسیون و CI
 
-- [ ] **T2.1 — سیم‌کشی خودآزمایی موتور به CI**
+- [x] **T2.1 — سیم‌کشی خودآزمایی موتور به CI** `Issue #14` — PR #32
   مدرک: `test_runner.py` (۲۲۱ چک آفلاین) صفر فراخواننده در src/tests/CI/pyproject/README (zone-2 C2) • `rg "validate\(" tests/` = ۰ (zone-2-crosscheck C2) • `.github/workflows/ci.yml:24` فقط `pytest -q`.
   شرح: یک step در CI (`python -m lazarus.engine.test_runner --offline`) + فایل `tests/test_engine_selftest.py` برای ۶ تابع offline؛ خنثی‌کردن تقارن فریبندهٔ «۲۲۱==۲۲۱». تصمیم SCENARIOS شبانه (پیوست ج سؤال ۶).
 
-- [ ] **T2.2 — بازنویسی تنها تسولوژی suite**
+- [x] **T2.2 — بازنویسی تنها تسولوژی suite** `Issue #14` (PR #26)
   مدرک: `test_brief_guarantees.py:28-43` — هیچ کد محصولی صدا نمی‌زند، به انتساب‌های خودش assert می‌زند (zone-4 C2 + zone-4-crosscheck C3).
   شرح: تست باید `build_brief`/`_bind_stack_to_profile` واقعی را با reply جعلی صدا بزند (الگوی ۵ تست واقعیِ دیگرِ همان فایل).
 
@@ -98,11 +98,11 @@
 
 ## فاز ۳ — اقتصاد بودجه (جلوگیری از سوخت بی‌اجازهٔ کال)
 
-- [ ] **T3.1 — refund/sharچ `calls_used` هنگام دیوار quota**
+- [x] **T3.1 — refund/sharچ `calls_used` هنگام دیوار quota** `Issue #15` — PR #38
   مدرک: `blueprint_engine.py:534` + `:524-529` — شارژ هنگام submit، raise بدون کال واقعی؛ probe: ۶ فراخوانی واقعی / ۲۰ شارژشده (۳.۳×) (zone-2 C2).
   شرح: متد `Budget.refund()` یا شارژ پس از خروج worker؛ `calls_used` امروز به کاربر نمایش داده می‌شود (`blueprint_report` :2001، `blueprint_runner.py:103`).
 
-- [ ] **T3.2 — گیت `MAX_UNIT_ATTEMPTS` برای واحدهای context و architecture**
+- [x] **T3.2 — گیت `MAX_UNIT_ATTEMPTS` برای واحدهای context و architecture** `Issue #15` — PR #38
   مدرک: `blueprint_engine.py:2093-2108,2117-2131` در برابر `:72-75` و `:509`؛ probe: سه resume پیاپی با context خراب → attempts=3 > سقف ۲ و هنوز retry (zone-2 C2).
   شرح: همان گیت `_run_units` برای دو stage تک‌واحدی + ثبت در `exhausted_units` تا `session.py:623` «تاکل‌ناپذیر» را با quota اشتباه نگیرد.
 
@@ -141,7 +141,7 @@
   مدرک: `compiler_engine.py:170-171` — `rom:usecase.*` ساخته می‌شود، ۰ خواننده در هر ۳ عمق؛ `isa.py:260-261` گیت می‌پرسد بدون دیدن داده؛ `assembler.py:509-529` renderer ندارد (zone-1 C2).
   شرح: یا reads گیت release به `rom:usecase.*` وصل + renderer اضافه شود، یا گیت از `CHECKS` حذف و در سند ثبت شود — «تئاتر تأیید» اعتبار ۸ گیت دیگر را هم زیر سؤال می‌برد.
 
-- [ ] **T4.5 — شفافیت حذف‌ها و هیوریستیک‌های نام‌محور**
+- [x] **T4.5 — شفافیت حذف‌ها و هیوریستیک‌های نام‌محور** `Issue #16` (PR #35)
   مدرک: `compiler_engine.py:809-816` — endpointهای نامتطبیق screen بی‌صدا حذف → مدل حدس می‌زند → 404 (zone-1 C2) • `compiler_engine.py:819-822` + `assembler.py:593-600` — نتایج هیوریستیک substring ثبت نمی‌شوند (zone-1 C3).
   شرح: مچ‌نخورده‌ها به `notes.gap` + متن خام call در پرامپت صفحه؛ نتیجهٔ تصمیم هیوریستیک‌ها در operands ثبت شود تا قابل ممیزی باشد.
 
@@ -153,7 +153,7 @@
   مدرک: `SESSION_COOKIE_SECURE` ست نمی‌شود + اجرای فقط-HTTP با dev server (`app.py:250-251`، `__main__.py:76`) (zone-4 C3 + zone-4-crosscheck C2) • `trust_proxy=True` + XFF جعلی = باکت تازه (جدول امنیتی).
   شرح: فلگ شرطی (تشخیص scheme) + سند reverse proxy/TLS در README + سند سیاست trust_proxy (تصمیم: پیوست ج سؤال ۲۰).
 
-- [ ] **T5.2 — هاردنینگ auth و صفحات ادمین**
+- [x] **T5.2 — هاردنینگ auth و صفحات ادمین** (PR #36 — logout با POST+توکن، قفل LoginGuard، سوزاندن PBKDF2، X-Frame-Options)
   مدرک: `GET /logout` بدون CSRF (`app.py:452-455`) • `LoginGuard` بدون قفل روی threaded=True — اثبات با inspect (`app.py:96-154`) • تایمینگ username (`config.py:117-122`) • بدون X-Frame-Options (`app.py:372-377`) (zone-4 C3 + zone-4-crosscheck C2/C3).
   شرح: logout با POST+توکن؛ همان قفل TokenBucket برای LoginGuard؛ PBKDF2 روی هش الکی برای یکسان‌سازی تایمینگ؛ یک هدر در after_request.
 
@@ -165,7 +165,7 @@
   مدرک: چهار مسیر استثنای خام — `app.py:517-519` (`❌ خطا: {e}` بدون errorhandler سراسری)، `jobs.py:224-231` → `app.py:587-589` (`❌ {job.error}`)، `app.py:611-612,657-658` (`str(e)` شبکه) (zone-3 C2 + zone-4 C3).
   شرح: `errorhandler(500)` + ترجمهٔ bounded کلاس‌های شناخته‌شده (AIError/ExecutionError/CompileError)؛ traceback فقط در job log.
 
-- [ ] **T5.5 — بهداشت state و حافظه**
+- [x] **T5.5 — بهداشت state و حافظه** (PR #30 — سقف TokenBucket، prune در finished()، ثبت id فقط با متن، قرارداد .broken برای Memory)
   مدرک: `TokenBucket._buckets` هرگز پاک نمی‌شود — اثبات ۳۰۰۰ IP→۳۰۰۰ ورودی (`app.py:157-175`) (zone-4 C2) • `jobs._prune` فقط در `start()` (`jobs.py:234-240`) • `_collect_finished` ثبت با رشتهٔ خالی → خط مکالمه گم (`app.py:195-207,340-353`) • `memory.py:27-30,44-61` JSON خراب → 500 ابدی (zone-4 C2/C3).
   شرح: الگوی `RECORDED_MAX`/OrderedDict برای باکت‌ها؛ prune در `finished()`؛ ثبت id فقط بعد از متن واقعی؛ قرارداد read_json/backup مثل config برای Memory.
 
@@ -177,7 +177,7 @@
   مدرک: `lib.py:30-31` — `DEFAULT_URL` ثالث (opencode.ai) + مدل پیش‌فرض هاردکد؛ پرامپت‌های حاوی طراحی محصول بدون انتخاب کاربر به آن می‌روند (zone-1 C2).
   شرح: پیش‌فرض خالی + AIError راهنما؛ URL فقط از env/تنظیمات ادمین (تصمیم: پیوست ج سؤال ۵).
 
-- [ ] **T5.8 — فونت self-host**
+- [x] **T5.8 — فونت self-host** `Issue #17` — PR #39
   مدرک: `base.html:8`، `login.html:7`، `setup.html:7` — بارگیری از fonts.googleapis.com؛ تناقض با ادعای Privacy (zone-4 C3).
   شرح: فونت‌ها داخل بسته؛ حذف وابستگی CDN (ابزار لوکال/آفلاین).
 
@@ -185,7 +185,7 @@
 
 ## فاز ۶ — مرده‌زدایی، اعداد و اسناد (playbook فاز ۶)
 
-- [ ] **T6.1 — حذف مرده‌های تأییدشده (شمارش rg = ۰ یا فقط-تست)**
+- [x] **T6.1 — حذف مرده‌های تأییدشده (شمارش rg = ۰ یا فقط-تست)** `Issue #18` — PR #43
   مدرک: `executor.reset` (`executor.py:886-891`؛ فقط `test_executor.py:143`)، `USEFUL_KINDS` (`intake.py:50`)، `ToolchainError` (`toolchain.py:57`)، `projects.listing` (`projects.py:190`)، چهار متد Memory (`memory.py:63-86`)، `Job.tail` (`jobs.py:131`، فقط test)، `SCRIPT_DIR` (`blueprint_engine.py:59`)، شاخهٔ `fs:` اسمبلر (`assembler.py:1012-1016`)، `write()` در reference_rom (`:1170-1181`) (zone-1/2/3/4 + هر دو crosscheck).
   شرح: حذف با یک PR به‌همراه تست‌های وابسته؛ تصمیم سرنوشت `proposal_runner.py` (۵۱۵ خط + حافظهٔ سوم + واژگان واگرا — product یا حذف/انتقال به examples؛ پیوست ج سؤال ۱۲) در همین PR یا جدا.
 
@@ -193,11 +193,11 @@
   مدرک: `compiler_engine.py:949-979,1707-1720` + rule پروفایل `flask_react_sqlite.py:462-476` — از هیچ ورودی قابل دسترس نیست؛ session/app فقط standard/quick (zone-3 C2 + zone-4 C3 + سلف zone-1).
   شرح: حذف (~۴۰ خط + rule) یا اتصال به `/api/save-depth` — تصمیم جلسه (پیوست ج سؤال ۱۸)؛ تست‌های ناحیهٔ ۳ به‌روز شوند.
 
-- [ ] **T6.3 — پاک‌سازی اعداد افسانه‌ای**
+- [x] **T6.3 — پاک‌سازی اعداد افسانه‌ای** `Issue #18` — PR #43
   مدرک: «۸۱ دستور» در `assembler.py:4,91` • `conftest.py:8,112` • `executor.py:6,25` • «75 model calls» در `jobs.py:4` و `toolchain.py:4` — واقعیت: standard=۸۴/۲۷ opcode، quick=۴۷/۱۸ (سرشماری zone-1) (zone-1/2/3/4 + crosscheck‌ها).
   شرح: عدد ثابت از داک‌استرینگ‌ها حذف یا «per program.json»؛ چک templates و skills.md برای بقایای «۸۱»؛ منبع شمارش در docstring ارجاع شود.
 
-- [ ] **T6.4 — اسناد نادرست و بهداشت‌های وب کوچک**
+- [x] **T6.4 — اسناد نادرست و بهداشت‌های وب کوچک** `Issue #18` — PR #43
   مدرک: کامنت نویسندهٔ دومِ غلط (`paths.py:60-61`) • help گمراه‌کنندهٔ `--lenient` (`compiler_runner.py:241-242`) • docstring ناقص قفل/هم‌روندی (`blueprint_engine.py:500-501`) • `route /` همیشه `sites=[]` (`app.py:381-387`) • `_prune_empty` دایرکتوری‌های کاربر (`toolchain.py:270-277`) • skills.md بی‌خواننده (بدهی تاریخی worklog 3-c) (zone-1/2 + crosscheck‌ها).
   شرح: اصلاح/حذف تک‌تک؛ prune فقط داخل مسیرهای manifest؛ skills.md حذف یا خواننده بگیرد (تصمیم جلسه).
 
@@ -213,7 +213,7 @@
   مدرک: `session._YES` (۷۷ واژه) vs `proposal_runner._YES` (۳۹) با ۹+۱۳ واژهٔ یک‌طرفه؛ `_LADDER` کپی حرف‌به‌حرف (`session.py:53,98-104` vs `intake.py:535`) (zone-3 C3) • «نعم» C1 (zone-3-crosscheck).
   شرح: ماژول کوچک `gates_vocabulary` با `_YES/_NO/_BACK/_FILLER/canned`؛ import در session/intake/proposal_runner (یا حذف runner طبق T6.1)؛ T2.4 آن را قفل می‌کند.
 
-- [ ] **T7.3 — ابزارهای مشترک و پایان importهای خصوصی**
+- [x] **T7.3 — ابزارهای مشترک و پایان importهای خصوصی** `Issue #19` (PR #46)
   مدرک: `_atomic_write/_contains/_PLACEHOLDERS` خصوصی از proposal_engine در blueprint_engine (`:52-54`) و editor (`:38` وارونه) (zone-2 C3 + zone-3 C3) • literalهای `PROTECTED` (tokens/contract/serve.py) در سه ماژول (`flask_react_sqlite.py:79-80`، `repair.py:72-73`، `runtime.py:49`) (zone-4 افقی) • بلوک `reconfigure(utf-8)` ×۴ runner • `SECTIONS` هاردکد در `compiler_runner.py:69` (zone-1 C3).
   شرح: `_atomic_write` به core/lib؛ `PROTECTED_FILES` واحد؛ helper مشترک کنسول؛ `isa.SECTIONS` import شود.
 
@@ -221,7 +221,7 @@
   مدرک: `_ROLES` هاردکد Flask/React (`assembler.py:891-900`) (zone-1 C2) • `_REACT` کپی دستی BOOTSTRAP (`compiler_engine.py:1713-1714`) (zone-1 C3) • ~۱۵ attribute duck-typing + متن «Flask + React + SQLite» در `_bind_stack_to_profile` + serve/publish هاردکد (zone-4-crosscheck C2).
   شرح: ROLE به پروفایل (مثل RULES)؛ `_REACT` از `profile.BOOTSTRAP`؛ تصمیم جلسه (پیوست ج سؤال ۱): Protocol/dataclass رسمی پروفایل + serve/publish به‌عنوان داده، یا تک‌پروفایل و حذف ادعا از داک.
 
-- [ ] **T7.5 — determinism واقعی program.json**
+- [x] **T7.5 — determinism واقعی program.json** `Issue #19` (PR #37)
   مدرک: `compiler_engine.py:8-10` ادعای byte-identical vs `:1767,:1792` — `compiled_at/checked_at` با زمان محلی؛ تست ماسک: بدون این دو، خروجی بایت‌یکسان (zone-1 C2).
   شرح: timestampها به سایدکار یا حذف؛ گردش‌کار diff-based که داک بر آن استوار است کاربردی می‌شود.
 
@@ -249,7 +249,7 @@
   مدرک: `_describe_proposal` کلید مرده `core_goal` می‌خواند و `one_liner/core_features`/گیت‌های ناموفق را نشان نمی‌دهد (`session.py:895-909` vs `proposal_engine.py:339-358`) (zone-3 C2 + zone-3-crosscheck C3) • شکست proposal بدون گره و resume-hint (`session.py:536-538` vs الگوی blueprint `:603-613`) (zone-3-crosscheck C2) • «نه» در گیت install → LIVE دوگانه (`session.py:489`) و پیام install_gate خلاف رفتار (`:249-251` vs `:488-490`) • notes بی‌سقف در description (`session.py:562-563`) • `load_proposal` روی JSON خراب بی‌صدا blank (`proposal_engine.py:82-91`) • double-fetch و `_CORRECTION` دوتر (`executor.py:424+429,522-529+536-546`) (zone-3 C3).
   شرح: خلاصهٔ پروپوزال = one_liner + ۴ feature + «X/58 پاس ناموفق گیت»؛ catch الگوی blueprint برای proposal؛ state سوم (ARCHIVED)؛ سقف notes؛ backup `.broken` مثل config؛ پاک‌سازی fetch.
 
-- [ ] **T7.12 — بهداشت سازنده‌های blueprint و runnerها**
+- [x] **T7.12 — بهداشت سازنده‌های blueprint و runnerها** `Issue #19` — PR #45
   مدرک: `next(...)` بدون default در `_rebuild/_apply_rebuild` → StopIteration از توری except عبور می‌کند (`blueprint_engine.py:1913,1936`) • خطای budget-zero پنهان در پیام «context نبود» (`:2110-2112`) • proposal تأییدنشده با هشدار ساخته می‌شود (`blueprint_runner.py:143-144`) • `test_runner` خروجی در src و results سراسری (`:44,46`)، `_script_share` دو نسخه (`:1481-1484` vs `proposal_engine.py:198-201`)، `score>=90` AI-DEPENDENT بدون برچسب (`:1603`) (zone-2 C3 + zone-2-crosscheck C3).
   شرح: `next(..., None)` + AIError؛ تفکیک پیام بودجه؛ فلگ `--yes-unconfirmed`؛ OUTPUT_DIR به tempdir + results context؛ یک نسخه از فرمول سهم خط؛ برچسب جدای چک‌های مدل‌وابسته از exit code.
 
