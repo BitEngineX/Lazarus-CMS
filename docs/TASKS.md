@@ -98,11 +98,11 @@
 
 ## فاز ۳ — اقتصاد بودجه (جلوگیری از سوخت بی‌اجازهٔ کال)
 
-- [ ] **T3.1 — refund/sharچ `calls_used` هنگام دیوار quota**
+- [x] **T3.1 — refund/sharچ `calls_used` هنگام دیوار quota** `Issue #15` — PR #38
   مدرک: `blueprint_engine.py:534` + `:524-529` — شارژ هنگام submit، raise بدون کال واقعی؛ probe: ۶ فراخوانی واقعی / ۲۰ شارژشده (۳.۳×) (zone-2 C2).
   شرح: متد `Budget.refund()` یا شارژ پس از خروج worker؛ `calls_used` امروز به کاربر نمایش داده می‌شود (`blueprint_report` :2001، `blueprint_runner.py:103`).
 
-- [ ] **T3.2 — گیت `MAX_UNIT_ATTEMPTS` برای واحدهای context و architecture**
+- [x] **T3.2 — گیت `MAX_UNIT_ATTEMPTS` برای واحدهای context و architecture** `Issue #15` — PR #38
   مدرک: `blueprint_engine.py:2093-2108,2117-2131` در برابر `:72-75` و `:509`؛ probe: سه resume پیاپی با context خراب → attempts=3 > سقف ۲ و هنوز retry (zone-2 C2).
   شرح: همان گیت `_run_units` برای دو stage تک‌واحدی + ثبت در `exhausted_units` تا `session.py:623` «تاکل‌ناپذیر» را با quota اشتباه نگیرد.
 
