@@ -84,6 +84,17 @@ _QUOTA_MARKS = ("429", "rate limit", "ratelimit", "usagelimit",
                 "quota", "too many requests")
 
 
+class BudgetSkipped(AIError):
+    """
+    A unit that never reached the API because the wall was already up.
+
+    It is an AIError so every existing quota handling keeps working, and it
+    is its own type so the completion loop can tell "skipped before any call"
+    apart from "refused after real retries": only the first gets its charge
+    refunded -- the second genuinely spent the attempt.
+    """
+
+
 def _is_quota_error(exc: object) -> bool:
     """
     True when a failure is the API refusing to serve, not a bad prompt.
@@ -285,6 +296,18 @@ class Budget:
                 return False
             self.spent += 1
             return True
+
+    def refund(self, calls: int = 1) -> None:
+        """
+        Give back the charge of a call that never reached the API.
+
+        Charges happen when a unit is submitted, not when its reply lands, so
+        a unit the quota wall skips would otherwise stay on the bill: the user
+        reads `calls_used` as what the build cost, and a skipped unit is not
+        work the build paid for. (Probe: 6 real calls billed as 20.)
+        """
+        with self._lock:
+            self.spent = max(0, self.spent - max(0, int(calls)))
 
     def hit_quota(self) -> None:
         """Record one call the API refused outright."""
@@ -523,9 +546,10 @@ def _run_units(
 
     def guarded(payload):
         # Once the wall is up every call returns the same 429 after five
-        # retries. Failing here costs nothing and keeps the run short.
+        # retries. Failing here costs nothing and keeps the run short; the
+        # completion loop refunds the charge taken at submit.
         if budget.walled:
-            raise AIError("skipped: the API is rate limiting")
+            raise BudgetSkipped("skipped: the API is rate limiting")
         return worker(payload)
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
@@ -539,6 +563,15 @@ def _run_units(
             key, payload = futures[future]
             try:
                 result = future.result()
+            except BudgetSkipped:
+                # Skipped before any call was made: the submit-time charge
+                # comes back off the bill, the attempt counter stays at zero
+                # and a later run retries the unit as if it were new.
+                budget.refund()
+                stalled += 1
+                mark_failed(data, key, "skipped: the API is rate limiting",
+                            transient=True)
+                continue
             except AIError as exc:
                 failures += 1
                 if _is_quota_error(exc):
@@ -2091,6 +2124,17 @@ def build_blueprint(
 
     # ── Stage 1: design context ───────────────────────────────────────
     if wanted("context") and not is_done(data, "context"):
+        # The same gate `_run_units` applies to every batch stage: a unit that
+        # has failed MAX_UNIT_ATTEMPTS times is a prompt the model cannot
+        # answer, and retrying it on every resume burns calls without
+        # changing anything. `exhausted_units` reports it, so the caller sees
+        # "keeps failing" instead of mistaking it for a quota wall, and a
+        # forced retry (--retry-failed, or answering again on the web) still
+        # clears the counter.
+        if attempts_on(data, "context") >= MAX_UNIT_ATTEMPTS:
+            say(f"  ! context keeps failing ({attempts_on(data, 'context')} "
+                f"attempts) - skipped; --retry-failed to force another try")
+            return data
         say("  [1/10] distilling the proposal into a design context...")
         if budget.take():
             try:
@@ -2115,6 +2159,13 @@ def build_blueprint(
 
     # ── Stage 2: architecture ─────────────────────────────────────────
     if wanted("architecture") and not is_done(data, "architecture"):
+        # Same gate as stage 1: a hopeless architecture prompt must not be
+        # re-bought on every resume.
+        if attempts_on(data, "architecture") >= MAX_UNIT_ATTEMPTS:
+            say(f"  ! architecture keeps failing "
+                f"({attempts_on(data, 'architecture')} attempts) - skipped; "
+                f"--retry-failed to force another try")
+            return data
         say("  [2/10] laying out layers and modules...")
         if budget.take():
             try:
