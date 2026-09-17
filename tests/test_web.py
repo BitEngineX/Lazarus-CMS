@@ -811,3 +811,123 @@ def test_wrong_username_still_costs_a_pbkdf2(tmp_path, monkeypatch):
     monkeypatch.setattr(config_module.hashlib, "pbkdf2_hmac", counting)
     assert cfg.login("wrong-user", "whatever123") is False
     assert calls, "a wrong username must still burn one PBKDF2"
+
+#  The error catalog (T5.4): bounded messages, tracebacks stay server-side
+# ═══════════════════════════════════════════════════════════════════════
+
+def test_chat_failure_names_no_raw_exception(auth_client, monkeypatch):
+    """A session explosion used to ship str(e): paths, prompts, all of it."""
+    from lazarus.modules import session as chat_session
+
+    def boom(self, msg):
+        raise RuntimeError(f"secret at /home/ali/.lazarus exploded: {msg}")
+
+    monkeypatch.setattr(chat_session.Session, "handle", boom)
+    r = _post_json(auth_client, "/api/chat", {"message": "سلام"})
+    body = r.get_json()
+    assert r.status_code == 500
+    assert body["status"] == "error"
+    assert "/home/ali" not in body["response"]
+    assert "RuntimeError" not in body["response"]
+
+
+def test_aierror_is_translated_honestly(auth_client, monkeypatch):
+    from lazarus.engine.lib import AIError
+    from lazarus.modules import session as chat_session
+
+    def boom(self, msg):
+        raise AIError("no usable reply")
+
+    monkeypatch.setattr(chat_session.Session, "handle", boom)
+    body = _post_json(auth_client, "/api/chat", {"message": "سلام"}).get_json()
+    assert "سرویس هوش مصنوعی" in body["error"]
+    assert "no usable reply" not in body["error"]
+
+
+def test_execution_error_is_translated_honestly(auth_client, monkeypatch):
+    """T5.4 names three known classes; ExecutionError is one of them."""
+    from lazarus.modules.executor import ExecutionError
+    from lazarus.modules import session as chat_session
+
+    def boom(self, msg):
+        raise ExecutionError("NameError: boom at /home/ali/.lazarus/app.py")
+
+    monkeypatch.setattr(chat_session.Session, "handle", boom)
+    body = _post_json(auth_client, "/api/chat", {"message": "سلام"}).get_json()
+    assert "اجرای کد تولیدشده" in body["error"]
+    assert "/home/ali" not in body["error"]
+    assert "NameError" not in body["error"]
+
+
+def test_compile_error_is_translated_honestly(auth_client, monkeypatch):
+    """T5.4 names three known classes; CompileError is one of them."""
+    from lazarus.engine.compiler_engine import CompileError
+    from lazarus.modules import session as chat_session
+
+    def boom(self, msg):
+        raise CompileError("unknown opcode EMIT_X at /tmp/program.json")
+
+    monkeypatch.setattr(chat_session.Session, "handle", boom)
+    body = _post_json(auth_client, "/api/chat", {"message": "سلام"}).get_json()
+    assert "برنامهٔ تولیدشده" in body["error"]
+    assert "/tmp/program.json" not in body["error"]
+    assert "EMIT_X" not in body["error"]
+
+
+def test_fetch_models_translates_network_errors(auth_client, monkeypatch):
+    import requests
+
+    def refuse(*a, **kw):
+        raise requests.exceptions.ConnectionError("refused to 10.0.0.1")
+
+    monkeypatch.setattr("lazarus.web.app.requests.get", refuse)
+    body = _post_json(auth_client, "/api/fetch-models",
+                      {"api_url": "https://api.example.com/v1",
+                       "api_key": "sk"}).get_json()
+    assert "اتصال" in body["error"]
+    assert "10.0.0.1" not in body["error"]
+
+
+def test_job_error_string_passes_bounded(auth_client, app_ctx):
+    """A long raw error on a finished job is capped to a sentence, not a log."""
+    job = _finish("blueprint", boom="x" * 400)
+    data = auth_client.get(f"/api/build/{job.id}").get_json()
+    assert len(data["response"]) <= 205
+    assert data["response"].endswith("...")
+
+
+def test_unhandled_500_answers_json_and_logs(client, app_ctx):
+    """The handler is the last line of defence; the traceback stays in the log."""
+    import logging
+
+    app, _, _ = app_ctx
+    app.config["PROPAGATE_EXCEPTIONS"] = False
+
+    @app.route("/api/boom")
+    def boom():
+        raise RuntimeError("raw internal detail")
+
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    app.logger.addHandler(handler)
+
+    r = client.get("/api/boom")
+    assert r.status_code == 500
+    body = r.get_json()
+    assert "خطای داخلی سرور" in body["error"]
+    assert "raw internal detail" not in body["error"]
+    assert records  # the traceback reached the server logger
+
+
+def test_unhandled_500_renders_an_honest_html_page(client, app_ctx):
+    app, _, _ = app_ctx
+    app.config["PROPAGATE_EXCEPTIONS"] = False
+
+    @app.route("/boom-page")
+    def boom_page():
+        raise RuntimeError("nope")
+
+    r = client.get("/boom-page")
+    assert r.status_code == 500
+    assert "خطای داخلی سرور" in r.get_data(as_text=True)

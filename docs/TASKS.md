@@ -161,7 +161,7 @@
   مدرک: `app.py:614-658,690-717,730-741` — stale index مدل اشتباه را فعال/حذف می‌کند؛ `remove_model` بی‌حذف هم `{"ok": true}` (اثبات اجرایی) (zone-3 C2 + zone-4 C3) • probe 2: `{"model_index": true}` (bool) مدل ۱ را فعال کرد؛ `"0"`/`1.0` سقوط بی‌صدا به مدل فعال؛ `or` کلید خالی را با کلید فعال می‌پوشاند (`app.py:627-635,701-708`) (zone-3-crosscheck C2).
   شرح: id پایدار (uuid یا hash name+url) برای هر مدل؛ `isinstance(idx, int) and not isinstance(idx, bool)` + خطای صریح به‌جای fallback؛ ok شرطی به حذف واقعی؛ `if "key" in saved` به‌جای `or`.
 
-- [ ] **T5.4 — کاتالوگ خطای کاربر**
+- [x] **T5.4 — کاتالوگ خطای کاربر** (PR #33 — مترجم bounded + errorhandler(500)؛ ج۱۵ در PR)
   مدرک: چهار مسیر استثنای خام — `app.py:517-519` (`❌ خطا: {e}` بدون errorhandler سراسری)، `jobs.py:224-231` → `app.py:587-589` (`❌ {job.error}`)، `app.py:611-612,657-658` (`str(e)` شبکه) (zone-3 C2 + zone-4 C3).
   شرح: `errorhandler(500)` + ترجمهٔ bounded کلاس‌های شناخته‌شده (AIError/ExecutionError/CompileError)؛ traceback فقط در job log.
 
