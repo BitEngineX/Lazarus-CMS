@@ -1910,7 +1910,12 @@ def _rebuild(data: dict, unit: str, notes: str):
         return build_tables(data, _table_batches(data)[int(rest)], notes)
 
     if kind == "api":
-        module = next(m for m in data["architecture"]["modules"] if m["id"] == rest)
+        # A bare next() that exhausts its iterator raises StopIteration, which
+        # sails past every `except AIError` net on the way up. Say what broke.
+        module = next((m for m in data["architecture"]["modules"]
+                       if m["id"] == rest), None)
+        if module is None:
+            raise AIError(f"unknown module {rest}")
         return build_api(data, module, notes)
 
     if kind == "usecases":
@@ -1933,7 +1938,11 @@ def _apply_rebuild(data: dict, unit: str, result) -> None:
     elif kind == "tables":
         _apply_tables(data, _table_batches(data)[int(rest)], result)
     elif kind == "api":
-        module = next(m for m in data["architecture"]["modules"] if m["id"] == rest)
+        module = next((m for m in data["architecture"]["modules"]
+                       if m["id"] == rest), None)
+        if module is None:
+            # Lands in _run_units' unusable-reply net, not StopIteration.
+            raise KeyError(f"unknown module {rest}")
         _apply_api(data, module, result)
     elif kind == "usecases":
         _apply_use_cases(data, _usecase_batches(data)[int(rest)], result)
@@ -2109,6 +2118,12 @@ def build_blueprint(
 
     if not data.get("design_context"):
         if only in (None, "context"):
+            if budget.exhausted:
+                # The context was never built because the cap was reached
+                # before its call -- not because the model returned nothing.
+                raise AIError(
+                    f"budget of {budget.max_calls} calls was spent before the "
+                    f"design context could be built - rerun to continue")
             raise AIError("no design context - nothing downstream can be built")
         say("  ! no design context yet; run without --only first")
         return data
