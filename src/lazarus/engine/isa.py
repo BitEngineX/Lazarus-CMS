@@ -278,7 +278,8 @@ TEST_KINDS = ("static", "wiring", "contract", "manual")
 _LABEL_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[A-Za-z0-9_][A-Za-z0-9_.-]*)+$")
 
 REQUIRED_FIELDS = ("addr", "op", "label", "section", "operands", "reads",
-                   "writes", "depends_on", "prompt_plan", "test", "status")
+                   "writes", "depends_on", "prompt_plan", "test",
+                   "est_tokens", "status")
 
 
 def validate_instruction(inst: object) -> list[str]:

@@ -25,6 +25,8 @@
   },
   "validation": {
     "status": "not run",
-    "issues": []
+    "issues": [],
+    "issue_count": 0,
+    "truncated": false
   }
 }
