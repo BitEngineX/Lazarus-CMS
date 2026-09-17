@@ -170,24 +170,39 @@ class LoginGuard:
 
 
 class TokenBucket:
-    """Minimal in-memory token bucket, keyed by client identity."""
+    """Minimal in-memory token bucket, keyed by client identity.
 
-    def __init__(self, rate, capacity):
+    Buckets are bounded with the same pattern as `_RecentSet`: an identity no
+    request has touched lately falls off the oldest end, so a process that
+    lives for weeks cannot grow `_buckets` without limit -- 3000 probed IPs
+    used to mean 3000 live entries that were never reclaimed (zone-4 C2).
+    """
+
+    def __init__(self, rate, capacity, maxlen=RECORDED_MAX):
         self.rate = rate
         self.capacity = capacity
-        self._buckets = {}
+        self.maxlen = maxlen
+        self._buckets: "OrderedDict[str, tuple[float, float]]" = OrderedDict()
         self._lock = threading.Lock()
 
     def allow(self, key):
         now = time.time()
         with self._lock:
-            tokens, last = self._buckets.get(key, (self.capacity, now))
+            if key in self._buckets:
+                tokens, last = self._buckets[key]
+                self._buckets.move_to_end(key)  # recency: evict the idle, not the active
+            else:
+                tokens, last = self.capacity, now
             tokens = min(self.capacity, tokens + (now - last) * self.rate)
             if tokens >= 1:
                 self._buckets[key] = (tokens - 1, now)
-                return True
-            self._buckets[key] = (tokens, now)
-            return False
+                allowed = True
+            else:
+                self._buckets[key] = (tokens, now)
+                allowed = False
+            while len(self._buckets) > self.maxlen:
+                self._buckets.popitem(last=False)
+            return allowed
 
 
 def _safe_output_path(output_dir, filename):
@@ -443,8 +458,13 @@ def create_app():
 
         The page polls every couple of seconds and keeps polling until it sees
         a finished state, so without this the same reply would be appended to
-        the history on every poll that arrives after the job ends.
+        the history on every poll that arrives after the job ends. The id is
+        consumed only once there is real text for it: an empty reply (a job
+        that died before saying anything) must not burn the id, or the reply
+        a later poll or sweep would have collected is lost for good.
         """
+        if not text:
+            return
         if recorded.add(job_id):
             _remember("assistant", text)
 

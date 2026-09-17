@@ -165,7 +165,7 @@
   مدرک: چهار مسیر استثنای خام — `app.py:517-519` (`❌ خطا: {e}` بدون errorhandler سراسری)، `jobs.py:224-231` → `app.py:587-589` (`❌ {job.error}`)، `app.py:611-612,657-658` (`str(e)` شبکه) (zone-3 C2 + zone-4 C3).
   شرح: `errorhandler(500)` + ترجمهٔ bounded کلاس‌های شناخته‌شده (AIError/ExecutionError/CompileError)؛ traceback فقط در job log.
 
-- [ ] **T5.5 — بهداشت state و حافظه**
+- [x] **T5.5 — بهداشت state و حافظه** (PR #30 — سقف TokenBucket، prune در finished()، ثبت id فقط با متن، قرارداد .broken برای Memory)
   مدرک: `TokenBucket._buckets` هرگز پاک نمی‌شود — اثبات ۳۰۰۰ IP→۳۰۰۰ ورودی (`app.py:157-175`) (zone-4 C2) • `jobs._prune` فقط در `start()` (`jobs.py:234-240`) • `_collect_finished` ثبت با رشتهٔ خالی → خط مکالمه گم (`app.py:195-207,340-353`) • `memory.py:27-30,44-61` JSON خراب → 500 ابدی (zone-4 C2/C3).
   شرح: الگوی `RECORDED_MAX`/OrderedDict برای باکت‌ها؛ prune در `finished()`؛ ثبت id فقط بعد از متن واقعی؛ قرارداد read_json/backup مثل config برای Memory.
 
