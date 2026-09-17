@@ -330,9 +330,18 @@ def test_admin_activity_says_only_what_is_known(auth_client):
     assert "Signed in as" in page
 
 
+def _load_pyproject():
+    """Parse pyproject.toml with the stdlib parser (tomli on Python < 3.11)."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10 -- official backport, see dev extras
+        import tomli as tomllib
+    return tomllib
+
+
 def test_packaged_version_matches_the_module():
     """pyproject declares the version dynamically, so it cannot drift."""
-    import tomllib
+    tomllib = _load_pyproject()
     from pathlib import Path
 
     import lazarus
@@ -345,6 +354,22 @@ def test_packaged_version_matches_the_module():
     assert data["tool"]["setuptools"]["dynamic"]["version"] == {
         "attr": "lazarus.__version__"}
     assert lazarus.__version__
+
+
+def test_tomli_backport_is_pinned_for_python_310():
+    """Regression lock for the 3.10 CI matrix (#50): removing the conditional
+    tomli pin from the dev extras would re-break `import tomllib` fallbacks
+    on the lowest supported interpreter, silently, on every machine >= 3.11."""
+    tomllib = _load_pyproject()
+    from pathlib import Path
+
+    import lazarus
+
+    root = Path(lazarus.__file__).resolve().parents[2]
+    data = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))
+    dev = data["project"]["optional-dependencies"]["dev"]
+    pins = [d for d in dev if "tomli" in d and 'python_version < "3.11"' in d]
+    assert pins, "dev extras lost the tomli backport pin -- 3.10 suite breaks again"
 
 
 # ===== chat guard =====
