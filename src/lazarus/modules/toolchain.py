@@ -46,6 +46,13 @@ TIMEOUT_PIP = 900
 TIMEOUT_NPM_INSTALL = 1200
 TIMEOUT_NPM_BUILD = 900
 
+# Calls of the repair budget the import/tests convergence loops keep for
+# themselves (of repair.MAX_FIX_CALLS). The install-step repairs -- pip, npm
+# install, npm run build -- each get a bounded number of rounds, and a build
+# with one broken dependency could spend the whole budget there, leaving the
+# phase that actually decides whether the site works with nothing.
+RESERVE_FOR_CONVERGENCE = 8
+
 # What a Vite build emits and the preview route is willing to serve.
 PUBLISH_MANIFEST = ".lazarus-publish.json"
 
@@ -341,13 +348,50 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True
         step = check()
         if (not step.ok and repair and fixer is not None
                 and (job is None or not job.stopping)):
+            if fixer.calls_left <= RESERVE_FOR_CONVERGENCE:
+                # The import/tests loops are why repair exists -- that is
+                # where every failure of the last build surfaced. pip/npm
+                # repairs must not eat the budget they depend on.
+                _log(job, f"  {name}: keeping the repair reserve for "
+                          "import/tests, not repairing here")
+                repairs[name] = {"ok": False, "rounds": 0, "fixed": [],
+                                 "reason": "budget reserve kept for "
+                                           "import/tests convergence"}
+                return step
             _step(job, f"{name} failed -- trying to repair what it names")
             outcome = fixer.run(check)
             repairs[name] = outcome
+            # Repair.run re-ran the check after its last rewrite; trust that
+            # final step instead of paying for one more full pip/npm pass to
+            # learn the same thing twice.
+            step = outcome.get("step") or step
             if outcome["ok"]:
                 _log(job, f"  {name} fixed after repair: "
                           + ", ".join(outcome["fixed"]))
-                step = check()
+        return step
+
+    def converge(name: str, check) -> Step:
+        """The progress-driven repair loop, shared by the import and the
+        tests phases. One run() is three rounds and a cascade of undefined
+        names surfaces one file per round, so a single run() cannot converge
+        on the failure class that motivated repair at all. Keep going while
+        each pass still rewrites at least one file and the call budget
+        lasts; a pass that fixes nothing means the blame is not landing, and
+        more passes will not change that. The last outcome is the recorded
+        one, whatever way the loop ends."""
+        step = check()
+        if step.ok or not repair or fixer is None:
+            return step
+        _step(job, f"{name} failed -- repairing")
+        outcome = fixer.run(check)
+        step = outcome.get("step") or check()
+        while not step.ok and fixer.calls_left > 0:
+            before = len(fixer.fixed)
+            outcome = fixer.run(check)
+            step = outcome.get("step") or check()
+            if len(fixer.fixed) == before:
+                break
+        repairs[name] = outcome
         return step
 
     for name, check in (
@@ -362,40 +406,18 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True
     else:
         # The generated backend has to import before there is any point
         # publishing a frontend that will call it.
-        check = lambda: runtime.import_check(src, job=job)
-        imported = check()
-        if not imported.ok and repair and fixer is not None:
-            _step(job, "the backend does not import -- repairing")
-            outcome = fixer.run(check)
-            imported = check()
-            # One run() is three rounds, and a cascade of undefined names
-            # surfaces one file per round: fix the blueprint, and the next
-            # import reveals the registry. A single run() therefore could not
-            # converge on the failure class that motivated repair at all --
-            # the user would have to re-click install and hope. Keep going
-            # while each pass still rewrites at least one file and the call
-            # budget lasts; a pass that fixes nothing means the blame is not
-            # landing, and more passes will not change that.
-            while not imported.ok and fixer.calls_left > 0:
-                before = len(fixer.fixed)
-                outcome = fixer.run(check)
-                imported = check()
-                if len(fixer.fixed) == before:
-                    break
-            repairs["import"] = outcome
+        imported = converge("import",
+                            lambda: runtime.import_check(src, job=job))
         record(imported)
 
         # The tree imports; now prove it answers. The generated project ships
         # its own pytest suite, and a red test is the same kind of signal a
-        # failed import is -- a traceback naming a file. Same loop: repair,
-        # re-run, and only then call the build good.
+        # failed import is -- a traceback naming a file. Same progress-driven
+        # loop, same shared budget: the old one-shot here was the reason a
+        # cascade of test failures got three files while imports got fifteen.
         if imported.ok:
-            check = lambda: runtime.run_tests(src, job=job)
-            tested = check()
-            if not tested.ok and repair and fixer is not None:
-                _step(job, "the generated project's tests fail -- repairing")
-                repairs["tests"] = fixer.run(check)
-                tested = check()
+            tested = converge("tests",
+                              lambda: runtime.run_tests(src, job=job))
             record(tested)
 
         if imported.ok and all(s.ok for s in steps):
@@ -415,8 +437,9 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True
                         check = lambda: runtime.import_check(src, job=job)
                         again = check()
                         if not again.ok:
-                            repairs["import"] = fixer.run(check)
-                            again = check()
+                            outcome = fixer.run(check)
+                            repairs["import"] = outcome
+                            again = outcome.get("step") or check()
                         record(again)
                     repairs = {**(repairs or {}), "todo": outcome}
 
