@@ -769,3 +769,78 @@ def test_approving_with_a_verb_is_not_read_as_a_revision(config):
         assert S._matches(approval, S._YES), approval
     for revision in ["بله ولی رنگش رو عوض کن", "کامپایل کن", "اسمش رو عوض کن"]:
         assert not S._matches(revision, S._YES), revision
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  T7.11 -- session hygiene
+# ═══════════════════════════════════════════════════════════════════════
+
+def test_a_no_at_the_install_gate_archives_instead_of_claiming_live(
+        config, registry, chat):
+    """LIVE means a site is serving. Saying "no" closed the project -- the
+    state must say closed, not live."""
+    sess, out = chat("نه", state=S.BUILT)
+
+    assert sess.data["state"] == S.ARCHIVED
+    assert sess.data["state"] != S.LIVE
+
+
+def test_an_archived_session_still_takes_a_new_project(config, registry):
+    """Archived routes to idle: describing a new project here works, which
+    is exactly what the install-gate message promises."""
+    # No key: _idle accepts the brief, _begin refuses on the key -- the
+    # refusal itself proves the archived state reached the classifier.
+    sess = S.Session(config, registry=registry)
+    sess.data["state"] = S.ARCHIVED
+
+    out = sess.handle("میخوام یه فروشگاه آنلاین برای لوازم هنری بسازم")
+
+    assert out["response"] in REFUSED
+
+
+def test_revision_notes_cannot_grow_without_bound(config, registry):
+    """Every revision rode into `description`, which later prompts inject --
+    an unbounded transcript made every future call pay for it."""
+    cfg = FakeConfig(config.base_dir, key="k")
+    sess = S.Session(cfg, registry=registry)
+    sess.data["state"] = S.PROPOSAL_REVIEW
+    sess.data["description"] = "base"
+
+    for index in range(15):
+        sess.handle(f"تغییر شمارهٔ {index}: " + "ظ" * 300)
+
+    assert len(sess.data["notes"]) <= S._MAX_NOTES
+    assert len(sess.data["description"]) <= S._MAX_DESCRIPTION_CHARS
+
+
+def test_the_proposal_summary_shows_what_the_user_is_confirming():
+    """The dead `core_goal` key was read; `one_liner`, the features and the
+    failed-gate count never were -- the user confirmed a summary that did
+    not describe the document."""
+    proposal = {
+        "project_brief": {
+            "project_name": "Lighthouse",
+            "project_type": "portfolio",
+            "content_language": "English",
+            "one_liner": "A portfolio for selected projects.",
+            "core_features": ["gallery", "case studies", "contact form",
+                              "about page", "admin panel"],
+        },
+        "project_proposal": {"overview": [
+            {"id": "ov1", "question": "q", "answer": "a", "sufficient": True},
+            {"id": "ov2", "question": "q", "answer": "a", "sufficient": True},
+            {"id": "ov3", "question": "q", "answer": "a",
+             "sufficient": False, "issues": ["too short"]},
+            {"id": "ov4", "question": "q", "answer": "a",
+             "sufficient": False, "issues": ["placeholder"]},
+        ]},
+        "audit": {"status": "partial", "contradictions": []},
+    }
+
+    summary = S._describe_proposal(proposal)
+
+    assert "A portfolio for selected projects." in summary
+    assert "gallery" in summary and "contact form" in summary
+    assert "admin panel" not in summary      # four features, not the dump
+    assert "2/4 answers failed the quality gates" in summary
+    assert "core_goal" not in summary

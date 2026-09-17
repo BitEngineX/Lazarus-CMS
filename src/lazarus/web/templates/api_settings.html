@@ -71,6 +71,9 @@
             <div class="form-group">
                 <label class="form-label">Base URL</label>
                 <input type="text" id="new_url" class="form-input" placeholder="https://api.example.com/v1">
+                <div style="font-size:0.75rem;color:var(--text-subtle);margin-top:4px;">
+                    &#9888; Fetching models or testing sends your API key to this URL. Keys only travel to https hosts (or loopback / hosts the operator allowlisted in <code>api_url_allowlist</code>).
+                </div>
             </div>
             <div class="form-group">
                 <label class="form-label">API Key</label>
@@ -150,6 +153,7 @@ function fetchModels(){
     const key=document.getElementById('new_key').value;
     const st=document.getElementById('status');
     if(!url||!key){setStatus(st,'URL and Key are required','error');return;}
+    if(!confirm('Your API key will be sent to this URL:\n'+url+'\nContinue?')){return;}
     setStatus(st,'Fetching models...','loading');
     fetch('/api/fetch-models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_url:url,api_key:key})})
     .then(r=>r.json()).then(d=>{
@@ -262,6 +266,7 @@ function testSaved(i){
     const m=savedModels[i];
     const el=document.getElementById('model-result-'+i);
     if(!el){return;}
+    if(!confirm('Your API key for '+m.name+' will be sent to:\n'+m.url+'\nContinue?')){return;}
     el.className='model-result loading';el.textContent='Testing '+m.name+'...';el.style.display='block';
     // The key never reaches the browser -- models-list ships redacted -- so
     // the index is what identifies the entry and the server resolves its own

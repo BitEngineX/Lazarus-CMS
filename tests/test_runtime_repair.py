@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import textwrap
 from pathlib import Path
@@ -348,6 +349,112 @@ def test_status_forgets_a_dead_pid(tmp_path):
         json.dumps({"pid": 999_999_999, "port": 5199}), encoding="utf-8")
     assert runtime.status(project.src)["running"] is False
     assert not (project.src / runtime.PIDFILE).exists()
+
+
+# ══════════════════════════════════════════════════════════════════
+#  stop() must verify identity before it signals
+# ══════════════════════════════════════════════════════════════════
+
+def _spawn(argv_tail: list[str]) -> subprocess.Popen:
+    """A real, slow, killable process with an argv a test controls."""
+    return subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"] + argv_tail,
+        stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+def _write_pidfile(src: Path, pid: int, port: int, token: str) -> None:
+    (src / runtime.PIDFILE).write_text(json.dumps(
+        {"pid": pid, "port": port, "token": token, "started": 0}),
+        encoding="utf-8")
+
+
+def test_stop_refuses_to_signal_a_recycled_pid(tmp_path):
+    """
+    The C1: the recorded server died, the OS handed its PID to an innocent
+    process, and stop() used to SIGTERM that stranger on the strength of the
+    number alone. Identity must be proven before any signal now.
+    """
+    innocent = _spawn([])  # argv carries neither serve.py nor the token
+    try:
+        project = FakeProject(tmp_path)
+        _write_pidfile(project.src, innocent.pid, 5155, "deadbeef")
+        assert runtime.stop(project.src) is False
+        assert innocent.poll() is None          # the stranger lives
+        assert not (project.src / runtime.PIDFILE).exists()  # the lie is gone
+    finally:
+        innocent.kill()
+        innocent.wait()
+
+
+def test_status_refuses_a_recycled_pid(tmp_path):
+    """A recycled PID must not be reported as a live site either."""
+    innocent = _spawn([])
+    try:
+        project = FakeProject(tmp_path)
+        _write_pidfile(project.src, innocent.pid, 5155, "deadbeef")
+        assert runtime.status(project.src)["running"] is False
+        assert not (project.src / runtime.PIDFILE).exists()
+    finally:
+        innocent.kill()
+        innocent.wait()
+
+
+def test_stop_refuses_a_foreign_lazarus_server(tmp_path):
+    """Right argv shape, wrong token: another project's server must survive."""
+    foreign = _spawn([runtime.SERVE_FILE, "--port", "5166",
+                      "--serve-token", "their-token"])
+    try:
+        project = FakeProject(tmp_path)
+        _write_pidfile(project.src, foreign.pid, 5155, "our-token")
+        assert runtime.stop(project.src) is False
+        assert foreign.poll() is None
+    finally:
+        foreign.kill()
+        foreign.wait()
+
+
+def test_stop_kills_the_verified_server(tmp_path):
+    """The happy path: argv and token both match, so the signal goes out."""
+    ours = _spawn([runtime.SERVE_FILE, "--port", "5155",
+                   "--serve-token", "our-token"])
+    try:
+        project = FakeProject(tmp_path)
+        _write_pidfile(project.src, ours.pid, 5155, "our-token")
+        assert runtime.stop(project.src) is True
+        assert ours.wait(timeout=15) != 0       # terminated, not exited
+        assert not (project.src / runtime.PIDFILE).exists()
+    finally:
+        if ours.poll() is None:
+            ours.kill()
+            ours.wait()
+
+
+def test_stop_escalates_to_sigkill_when_sigterm_is_ignored(tmp_path,
+                                                            monkeypatch):
+    """A server that swallows SIGTERM still gets SIGKILL after the grace."""
+    monkeypatch.setattr(runtime, "_STOP_GRACE", 0.5)
+    stubborn = subprocess.Popen(
+        [sys.executable, "-c",
+         "import signal, time; signal.signal(signal.SIGTERM, "
+         "signal.SIG_IGN); time.sleep(120)",
+         runtime.SERVE_FILE, "--port", "5155", "--serve-token", "tok"],
+        stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        project = FakeProject(tmp_path)
+        _write_pidfile(project.src, stubborn.pid, 5155, "tok")
+        assert runtime.stop(project.src) is True
+        assert stubborn.wait(timeout=15) != 0   # killed, not polite
+    finally:
+        if stubborn.poll() is None:
+            stubborn.kill()
+            stubborn.wait()
+
+
+def test_free_port_does_not_hand_out_the_same_port_twice():
+    """Two callers in one process race for the same bind otherwise (TOCTOU)."""
+    first = runtime.free_port()
+    second = runtime.free_port()
+    assert first != second
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -769,3 +876,265 @@ def test_low_severity_notes_are_not_acted_on(tmp_path):
 
     assert outcome["considered"] == 0
     assert called == []
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  The repair economy (T3.5)
+# ══════════════════════════════════════════════════════════════════════
+
+_FIXED_APP = textwrap.dedent("""
+    from flask import Flask
+
+    from .routes import register_blueprints
+
+    MAX_PAGE_SIZE = 20
+
+
+    def create_app():
+        app = Flask(__name__)
+        register_blueprints(app)
+        return app
+""").strip() + "\n"
+
+
+def _patch_happy_install(monkeypatch):
+    monkeypatch.setattr(toolchain, "install_backend",
+                        lambda src, job=None: toolchain.Step("pip", True))
+    monkeypatch.setattr(toolchain, "install_frontend",
+                        lambda src, job=None: toolchain.Step("npm install", True))
+    monkeypatch.setattr(toolchain, "build_frontend",
+                        lambda src, job=None: toolchain.Step("npm run build", True))
+    monkeypatch.setattr(toolchain, "publish",
+                        lambda src, out, job=None: toolchain.Step("publish", True))
+    monkeypatch.setattr(runtime, "start",
+                        lambda src, job=None, **kw: toolchain.Step("serve", True,
+                                                                  "http://localhost:5123/"))
+
+
+def test_the_tests_phase_converges_like_the_import_phase(tmp_path, monkeypatch):
+    """
+    The asymmetry the review measured: the import loop repaired while it made
+    progress (a cascade, many files), the tests loop got ONE run and one
+    re-check -- three files against fifteen. Both phases now share the same
+    progress-driven loop, and this cascade of two broken endpoints repairs
+    inside a single install.
+    """
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    _write(project.src, "backend/routes/reports.py", """
+        from flask import Blueprint
+
+        reports_bp = Blueprint("reports", __name__)
+
+
+        @reports_bp.route("/api/reports")
+        def reports():
+            return {"reports": []}
+    """)
+    output = tmp_path / "output"
+    _patch_happy_install(monkeypatch)
+
+    def fake_run_tests(src, job=None):
+        admin = (project.src / "backend/routes/admin.py").read_text("utf-8")
+        if "# REPAIRED-ADMIN" not in admin:
+            return toolchain.Step("tests", False,
+                                  f'File "{project.src}/backend/routes/admin.py",'
+                                  ' line 1, in <module>\n'
+                                  "AssertionError: posts endpoint is broken")
+        reports = (project.src / "backend/routes/reports.py").read_text("utf-8")
+        if "# REPAIRED-REPORTS" not in reports:
+            return toolchain.Step("tests", False,
+                                  f'File "{project.src}/backend/routes/reports.py",'
+                                  ' line 1, in <module>\n'
+                                  "AssertionError: reports endpoint is broken")
+        return toolchain.Step("tests", True)
+
+    monkeypatch.setattr(runtime, "run_tests", fake_run_tests)
+
+    def ask(prompt, system=None, max_tokens=None):
+        # Dispatch on the error text: every prompt carries the failure
+        # verbatim, and file names are NOT unique -- a repair prompt lists
+        # neighbouring files as context. The marker rides at the END:
+        # extract_code cuts a reply to the code it recognises.
+        if "posts endpoint" in prompt:
+            return _FIXED_ADMIN + "\n# REPAIRED-ADMIN\n"
+        assert "reports endpoint" in prompt
+        return _FIXED_REPORTS + "\n# REPAIRED-REPORTS\n"
+
+    result = toolchain.build(project, output, ask=ask)
+
+    assert result["ok"], result["reason"]
+    tests_outcome = result["repairs"].get("tests") or {}
+    assert tests_outcome.get("ok") is True
+    assert tests_outcome.get("fixed") == ["backend/routes/admin.py",
+                                          "backend/routes/reports.py"]
+
+
+_FIXED_ADMIN = textwrap.dedent("""
+    from flask import Blueprint
+
+    admin_bp = Blueprint("admin", __name__)
+
+
+    @admin_bp.route("/api/posts")
+    def posts():
+        return {"posts": []}
+""").strip() + "\n"
+
+_FIXED_REPORTS = textwrap.dedent("""
+    from flask import Blueprint
+
+    reports_bp = Blueprint("reports", __name__)
+
+
+    @reports_bp.route("/api/reports")
+    def reports():
+        return {"reports": []}
+""").strip() + "\n"
+
+
+def test_install_repairs_stop_at_the_convergence_reserve(tmp_path, monkeypatch):
+    """
+    pip/npm repairs each carry their own rounds, and one stubborn dependency
+    could spend the whole budget before the phase that decides whether the
+    site works ever ran. Below the reserve, install-step repairs decline and
+    say so; the convergence loops keep their calls.
+    """
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    output = tmp_path / "output"
+
+    spent: list[int] = []
+
+    class BankruptRepair(repair_module.Repair):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.calls_left = toolchain.RESERVE_FOR_CONVERGENCE
+
+    monkeypatch.setattr(repair_module, "Repair", BankruptRepair)
+    monkeypatch.setattr(toolchain, "install_backend",
+                        lambda src, job=None: toolchain.Step("pip", False,
+                            f'File "{src}/backend/app.py", line 1, in <module>\nBoom'))
+    monkeypatch.setattr(toolchain, "install_frontend",
+                        lambda src, job=None: toolchain.Step("npm install", True))
+    monkeypatch.setattr(toolchain, "build_frontend",
+                        lambda src, job=None: toolchain.Step("npm run build", True))
+
+    def ask(*args, **kwargs):
+        spent.append(1)
+        return _FIXED_APP
+
+    monkeypatch.setattr(toolchain, "publish",
+                        lambda src, out, job=None: toolchain.Step("publish", True))
+    monkeypatch.setattr(runtime, "start",
+                        lambda src, job=None, **kw: toolchain.Step("serve", True,
+                                                                  "http://x/"))
+
+    result = toolchain.build(project, output, ask=ask)
+
+    assert spent == [], "a repair call was spent below the reserve"
+    pip_repair = result["repairs"].get("pip") or {}
+    assert "reserve" in pip_repair.get("reason", "")
+    # With the repair declined the broken step stops the build honestly --
+    # the reserve protects the convergence loops' budget, not the outcome.
+    assert not result["ok"]
+    assert result["failed"] == "pip"
+
+
+def test_the_check_runs_once_after_repair_not_twice(tmp_path, monkeypatch):
+    """
+    Repair.run already re-runs the check after its last rewrite; the caller
+    used to run it a second time -- a whole extra pip/import pass to learn
+    the same thing twice. The outcome now carries the final step.
+    """
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    output = tmp_path / "output"
+
+    state = {"pip_calls": 0}
+
+    def fake_pip(src, job=None):
+        state["pip_calls"] += 1
+        if state["pip_calls"] == 1:
+            return toolchain.Step("pip", False,
+                                  f'File "{src}/backend/app.py", line 1, in <module>\nBoom')
+        return toolchain.Step("pip", True)
+
+    _patch_happy_install(monkeypatch)
+    monkeypatch.setattr(toolchain, "install_backend", fake_pip)
+
+    result = toolchain.build(project, output, ask=lambda *a, **k: _FIXED_APP)
+
+    assert result["ok"], result["reason"]
+    assert state["pip_calls"] == 2, (
+        "the check ran again after repair had already re-run it")
+
+
+def test_a_large_file_is_windowed_around_the_frame_not_decapitated(tmp_path):
+    """
+    `current[:12000]` showed the model the head of a big file and accepted a
+    rewrite without its bottom half -- the repair itself deleted code. The
+    window now follows the traceback frame, and a failure that names no line
+    in the file is declined rather than rewritten from a truncated view.
+    """
+    project = FakeProject(tmp_path)
+    big = "\n".join(f"x_{index} = {index}" for index in range(1500)) + "\n"
+    _write(project.src, "backend/big.py", big)
+    fixer = repair_module.Repair(project, ask=lambda *a, **k: "",
+                                 editor=Editor(str(project.src)))
+
+    error = (f'File "{project.src}/backend/big.py", line 1400, in <module>\n'
+             "NameError: boom")
+    view = fixer._visible_code("backend/big.py", big, error)
+
+    assert len(view) <= repair_module._MAX_VISIBLE_CHARS
+    assert "x_1399 = 1399" in view, "the window missed the failing line"
+    assert "x_0 = 0" not in view, "the head is not what the model needs here"
+
+
+def test_a_large_file_with_no_anchor_line_is_declined_without_a_call(tmp_path):
+    project = FakeProject(tmp_path)
+    big = "\n".join(f"x_{index} = {index}" for index in range(1500)) + "\n"
+    _write(project.src, "backend/big.py", big)
+
+    spent: list[int] = []
+    fixer = repair_module.Repair(
+        project, ask=lambda *a, **k: spent.append(1) or "x",
+        editor=Editor(str(project.src)))
+
+    assert fixer._rewrite("backend/big.py", "NameError: boom") is False
+    assert spent == []
+
+
+def test_repair_state_survives_a_crashed_write(tmp_path, monkeypatch):
+    """
+    The state file used to be written with a bare `write_text`: a crash
+    mid-write left truncated JSON, the loader silently dropped it, and every
+    retirement counter quietly reset. Atomic now; a failed write keeps the
+    previous state instead of half of the new one.
+    """
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    fixer = repair_module.Repair(project, ask=lambda *a, **k: "",
+                                 editor=Editor(str(project.src)))
+
+    fixer.attempts["backend/app.py"] = 1
+    fixer._save_state()
+    before = fixer._state_path.read_text(encoding="utf-8")
+
+    def explode(path, text):
+        raise OSError("disk went away mid-write")
+
+    monkeypatch.setattr(repair_module, "_atomic_write", explode)
+    fixer.attempts["backend/app.py"] = 2
+    fixer._save_state()          # must neither raise nor touch the file
+
+    assert fixer._state_path.read_text(encoding="utf-8") == before
+
+    monkeypatch.undo()
+    reloaded = repair_module.Repair(project, ask=lambda *a, **k: "",
+                                    editor=Editor(str(project.src)))
+    assert reloaded.attempts.get("backend/app.py") == 1
