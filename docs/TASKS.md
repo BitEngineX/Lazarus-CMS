@@ -82,7 +82,7 @@
   مدرک: `test_brief_guarantees.py:28-43` — هیچ کد محصولی صدا نمی‌زند، به انتساب‌های خودش assert می‌زند (zone-4 C2 + zone-4-crosscheck C3).
   شرح: تست باید `build_brief`/`_bind_stack_to_profile` واقعی را با reply جعلی صدا بزند (الگوی ۵ تست واقعیِ دیگرِ همان فایل).
 
-- [ ] **T2.3 — پوشش رفتاری editor و گیت‌های proposal**
+- [x] **T2.3 — پوشش رفتاری editor و گیت‌های proposal** (#23)
   مدرک: editor `rollback/undo/revert_to/mark/delete` صفر فراخوانندهٔ محصولی، `rg validate(` و گیت‌ها در tests/ = ۰ (zone-3 C2 پوشش + zone-3-crosscheck C2).
   شرح: `test_editor.py` (confined/atomic/room/journal) و `test_proposal_gates.py` (`gate_answer`/`run_gates`/`audit`/`apply_change`/`render_markdown`) با سبک fixture-driven موجود.
 
