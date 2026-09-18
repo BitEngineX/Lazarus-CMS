@@ -1,0 +1,61 @@
+# پیوست ۲ — دایجست فریم‌ورک‌ها، حافظه، ارزیابی و AIMA (منبع شروع R2 و R3)
+
+> **یادداشت هماهنگ‌کننده:** این دایجست با جستجوی زنده وب (۲۷ کوئری، ۲۰۲۶-۰۹) تهیه شده و به انگلیسی است، چون نقل‌قول‌ها و ارجاعات مستقیم از منابع انگلیسی‌اند. تحلیل و مقایسهٔ فارسی در گزارش خودت نوشته می‌شود. **نکتهٔ کلیدی راستی‌آزمایی‌شده:** ویرایش ۴ کتاب AIMA **۲۸ فصل** دارد (فلسفه/اخلاق/ایمنی = فصل ۲۷، آینده = ۲۸؛ برنامه‌ریزی = فصل ۱۱؛ یادگیری = ۱۹–۲۲).
+
+---
+
+# Digest 2: Agent Frameworks, Memory, Orchestration, Evaluation + AIMA
+
+*Research compiled 2026-09-18 via live web search. Every figure is cited from a snippet, official-site/repo read, or tracker; unverifiable figures are marked "unverified".*
+
+## 1. Frameworks
+
+**LangGraph** (github.com/langchain-ai/langgraph). A "low-level orchestration framework and runtime for building, managing, and deploying long-running, stateful agents" (docs.langchain.com): computation is a state graph; the runtime provides "durable execution, streaming, human-in-the-loop, and persistence" via checkpoints. A Temporal plugin adds crash recovery (temporal.io). Solves: fault-tolerant, resumable agent runs. Weaknesses: the "checkpoints are not durable execution" critique (also CrewAI, Google ADK), graph boilerplate, LangChain-ecosystem coupling (diagrid.io). Stats: 41.9k stars; 561 releases, latest Aug 27, 2026 (repo page).
+
+**AutoGen / AG2** (github.com/microsoft/autogen; github.com/ag2ai/ag2). v0.4 is a complete rewrite around an "asynchronous, event-driven architecture" (Microsoft Research blog, Jan 14, 2025): agents are actors exchanging messages/events; high-level AgentChat over a low-level Core runtime; GroupChat/round-robin/selector patterns. Solves: robust multi-agent conversation beyond linear chat loops. Weaknesses: ecosystem split — original authors forked to AG2 in Nov 2024 (dev.to); v0.2→v0.4 migration friction. Stars: microsoft/autogen "50.4k stars" (repo discussion #7066); AG2 "over 3,700 GitHub stars and 400+ contributors" (Nov 2025).
+
+**CrewAI** (github.com/crewAIInc/crewAI). Role-based crews: Agents (role/goal/backstory), Tasks, Tools, orchestrated by a Crew with sequential or hierarchical process. Solves: fastest on-ramp to "org-chart" collaboration. Weaknesses: named in the "not durable execution" critique (diagrid.io); hides control flow. Stars: 47.8k (Apr 2, 2026); 34k in Jul 2025. Latest release: unverified.
+
+**MetaGPT** (FoundationAgents/MetaGPT). SOP-based software-company simulation: "takes a one line requirement as input and outputs user stories / competitive analysis / requirements / data structures / APIs / documents"; PM/architect/engineer roles; the ICLR paper (4,089 citations) uses standardized operating procedures to cut error cascades. Solves: structured software artifacts via assembly-line role specialization. Weaknesses: metaphor hard to retarget; heavy scaffolding; release cadence unverified. Stars: trackers conflict — ~59.6k (Jun 2026) vs 69.9k (Aug 2025); treat as ~60k, unverified.
+
+**Letta (formerly MemGPT)** (letta-ai/letta). OS-inspired memory: in-context core memory blocks (persona/human) the agent self-edits via tools; recall storage; archival memory via embedding search. A full runtime, not just a memory layer. Sleep-time agents ("Sleep-time Compute", letta.com, Apr 21, 2025; now "dreaming") reorganize memory in the background; docs describe MemFS, a "git-backed memory filesystem" agents can edit (docs.letta.com). Solves: persistent, self-managed long-term memory. Weaknesses: heavier self-hosting footprint; memory-drift risk. Stars: ~21k–24.4k per third parties — unverified on the repo page. Rebrand: letta.com (Sep 23, 2024).
+
+**AgentScope (Alibaba)** — brief. Multi-agent framework with explicit message passing; drag-and-drop Studio workflows (agentscope.io); 2.0 is "production-ready"; AgentScope Runtime v1.0 (Dec 2025) introduces "Agent as API". Stars: "over 10,700" (Mar 2026); an outlier 91,000 claim is unverified.
+
+## 2. Memory architectures for LLM agents
+
+Standard taxonomy: **working memory** = the context window; **episodic** = records of past interactions; **semantic** = distilled facts; **procedural** = learned skills/routines. Extended lists add retrieval, parametric, prospective memory. Episodic memory is best stored as extracted facts with temporal metadata in a vector DB, not raw transcripts. Growing a procedural-memory store measurably improves performance (Mem^p, arxiv.org).
+
+**Context engineering vs long context.** Anthropic: context engineering is "curating and maintaining the optimal set of tokens during LLM inference" (anthropic.com, Sep 29, 2025); the common model is "context window as RAM" (galileo.ai). Long context doesn't eliminate retrieval: trust/attention-degradation concerns persist, and agents still select and organize memory (weaviate.io).
+
+**When is file-based memory (LAZARUS's memory.json) enough?** Enough when: state fits in context; the pipeline is linear and deterministic; scope is one user/session; content is mostly procedural (fixed rules, one profile). Not enough when: you need semantic recall over many past builds (vector store), cross-session personalization, transactional shared state, or safe agent-initiated memory editing (versioned storage à la Letta).
+
+## 3. Agent evaluation harnesses
+
+**SWE-bench Verified** — resolving real GitHub issues across 500 human-verified Python tasks. Hard to cheat: hidden fail-to-pass tests, human task filtering; but contamination is live — accuracy "consistently below 53%" on matched out-of-benchmark tasks (arxiv.org, Dec 22, 2025) and "roughly half of test-passing PRs" wouldn't be merged (metr.org, Mar 10, 2026). Top: the official leaderboard lists Claude 4.5 Opus (high compute) #1, then Gemini 3 Flash, MiniMax M2.5 (swebench.com); trackers put newer models at 96–97% (benchlm.ai — treat as unverified).
+
+**Terminal-Bench** — agentic work in real terminal containers over "a diverse, difficult, high quality set of tasks that evolve over time". Hard to cheat: execution-based scoring in fresh containers; versioned task sets (TB 2.1 "fixes 28 of 89 tasks and introduces continuous validation"). Scores: early TB 2.0 entries were low (Grok 4 + Terminus-2, 23.9% — tbench.ai); later public-leaderboard entries reach 84.7% and a 91.9% snapshot — leaderboard-version-dependent.
+
+**GAIA** — general-assistant tasks (reasoning, tool use, browsing) scored by exact match; ~450 questions. Humans 92% vs GPT-4 15% (ai.meta.com). Top verified: h2oGPTe 65% (Dec 2024), later ~74% with Claude 3.7 Sonnet. Hard to cheat: private test set, exact-match scoring, level-based difficulty.
+
+**AgentBench** — "8 distinct environments" in 3 categories (OS, DB, web…) for LLM-as-agent, ICLR 2024 (github.com/THUDM/AgentBench), 29 LLMs covered. Hard to cheat: interactive environments with programmatic success checks. Current top scores: unverified.
+
+**τ-bench** — tool-agent-user interaction: "dynamic conversations" with simulated users holding hidden constraints; retail and airline domains (sierra.ai, Jun 2024); τ²-bench extends domains. Metric: **pass^k** — all of k runs must succeed — punishing flaky agents. Hard to cheat: simulated users evolve the conversation; database state is checked. Top scores: unverified.
+
+**Benchmark for "LLM builds a website from a chat brief"** must measure: (1) requirements coverage; (2) execution correctness — headless render of the live site: forms/links/routing work, zero console errors; (3) visual quality and responsiveness across viewports; (4) accessibility (WCAG/axe), performance (Lighthouse), security (XSS); (5) content quality (no placeholders); (6) process: build time, cost, repair cycles, determinism, pass^k reliability. Anti-cheat: hold-out briefs, hidden tests (SWE-bench style), exact-match facts (GAIA style), evolving tasks (Terminal-Bench style).
+
+## 4. Russell & Norvig, AIMA 4th ed. — verified chapter list
+
+Verified at aima.cs.berkeley.edu (page modified Aug 22, 2022; "adopted by over 1500 schools"): **the 4th US edition has 28 chapters, not 27** — Ch27 is "Philosophy, Ethics, and Safety of AI", Ch28 "The Future of AI", Ch26 Robotics. Planning is the single chapter **11 "Automated Planning"** (Ch10 is Knowledge Representation); decisions: Ch16 Simple, Ch17 Complex/sequential, Ch18 Multiagent; learning: **Ch19–22**. Full verified TOC — Part I: 1 Introduction, 2 Intelligent Agents; II: 3 Solving Problems by Searching, 4 Search in Complex Environments, 5 Adversarial Search and Games, 6 Constraint Satisfaction Problems; III: 7 Logical Agents, 8 First-Order Logic, 9 Inference in First-Order Logic, 10 Knowledge Representation, 11 Automated Planning; IV: 12 Quantifying Uncertainty, 13 Probabilistic Reasoning, 14 Probabilistic Reasoning over Time, 15 Probabilistic Programming, 16 Making Simple Decisions, 17 Making Complex Decisions, 18 Multiagent Decision Making; V: 19 Learning from Examples, 20 Learning Probabilistic Models, 21 Deep Learning, 22 Reinforcement Learning; VI: 23 NLP, 24 Deep Learning for NLP, 25 Computer Vision, 26 Robotics; VII: 27 Philosophy, Ethics, and Safety of AI, 28 The Future of AI.
+
+Agent-relevant core and what it teaches an LLM-agent builder:
+- **Ch2 Intelligent Agents**: a rational agent senses, acts, and maximizes a performance measure; **PEAS** (Performance, Environment, Actuators, Sensors) specifies the task environment; environment axes: fully/partially observable, single/multi-agent, deterministic/stochastic, episodic/sequential, static/dynamic, discrete/continuous, known/unknown; taxonomy: simple reflex → model-based reflex → goal-based → utility-based → learning agent. Lesson: define the metric before the mechanism; classify the environment before picking an architecture.
+- **Ch3–4 (search)**: a problem = initial state, actions, transition model, goal test, path cost; a solution = a sequence of actions; uninformed (BFS/UCS/DFS) vs informed (A*, heuristics) vs local search (hill-climbing, annealing); Ch4 adds nondeterministic, partially observable, and online search. Lesson: an ASM program is literally a solution sequence; the review ring supplies heuristic guidance.
+- **Ch11 (planning)**: classical planning as state-space search (PDDL-style); **HTN** — "decompose tasks into subtasks using methods until primitive actions remain"; planning & acting in the real world adds time, resources, contingency. Lesson: a Blueprint is an HTN decomposition; the 27 opcodes are primitive actions; rework branches are contingent planning.
+- **Ch16–17 (decisions)**: utility theory and decision networks (Ch16); MDPs, policies, POMDPs, decisions over time (Ch17). Lesson: a utility function ≈ your reward model/evaluator; a deterministic pipeline is a fixed policy.
+- **Ch19–22 (learning)**: learning from examples + model selection (Ch19); probabilistic models (Ch20); deep learning (Ch21); reinforcement learning (Ch22). Plausibly learnable in a website-builder: template selection from (brief-features → template-success) examples; profile tuning as bandit/RL over profile parameters; error-pattern tables as learned procedural memory feeding patch rules.
+- **Ch27 (philosophy, ethics, safety)** — brief: limits of AI, ethics, safety. Lesson: deterministic pipelines plus a human review ring are legitimate safety engineering.
+
+**AIMA → modern agent mapping**: PEAS ≈ benchmark/eval spec; environment classification ≈ fixed pipeline vs open agentic loop; solution-as-action-sequence ≈ ASM/executor trace; local search ≈ evaluator–optimizer repair loops; HTN ≈ Blueprint decomposition; utility ≈ reward model/rubric scorer; MDP + policy ≈ executor state machine with retries; learning agent ≈ profile tuning + error-pattern memory; multiagent decision making (Ch18) ≈ engineer-team A/B/C/D coordination via issues/PRs.
+
+**Key sources (full URLs)**: https://aima.cs.berkeley.edu/ ; https://github.com/langchain-ai/langgraph ; https://github.com/microsoft/autogen ; https://github.com/ag2ai/ag2 ; https://github.com/crewAIInc/crewAI ; https://github.com/FoundationAgents/MetaGPT ; https://github.com/letta-ai/letta ; https://github.com/agentscope-ai/agentscope ; https://www.swebench.com ; https://www.tbench.ai ; https://hal.cs.princeton.edu/ ; https://github.com/THUDM/AgentBench ; https://github.com/sierra-research/tau2-bench
