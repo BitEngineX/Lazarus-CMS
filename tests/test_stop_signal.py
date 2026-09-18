@@ -20,6 +20,7 @@ import time
 import pytest
 
 from lazarus.engine import blueprint_engine as bp
+from lazarus.engine import blueprint_units  # T7.1: patch where the name is read
 from lazarus.engine import proposal_engine as pe
 from lazarus.modules import jobs, projects, session as S
 
@@ -66,7 +67,7 @@ def test_a_stop_mid_stage_runs_no_unit_past_the_request(monkeypatch, tmp_path):
     thread cannot be killed safely), everything still queued must never run,
     and the bill must list only the two calls that really happened.
     """
-    monkeypatch.setattr(bp, "MAX_WORKERS", 2)
+    monkeypatch.setattr(blueprint_units, "MAX_WORKERS", 2)
     data, units = _design(8)
     gate = threading.Event()
     stop = {"on": False}
@@ -112,7 +113,7 @@ def test_a_stop_during_a_run_charges_only_what_ran(monkeypatch, tmp_path):
     queued is cancelled or refused by the guard: exactly one real call, one
     charge, no attempt counters burned -- and the message says so.
     """
-    monkeypatch.setattr(bp, "MAX_WORKERS", 1)
+    monkeypatch.setattr(blueprint_units, "MAX_WORKERS", 1)
     data, units = _design(8)
     started, release = threading.Event(), threading.Event()
     stop = {"on": False}
@@ -151,7 +152,7 @@ def test_the_run_after_a_stop_finishes_only_what_is_left(monkeypatch, tmp_path):
     The whole point of checkpoint-per-unit: the resume run replays nothing.
     Every unit appears exactly once across the two runs, at zero API calls.
     """
-    monkeypatch.setattr(bp, "MAX_WORKERS", 1)
+    monkeypatch.setattr(blueprint_units, "MAX_WORKERS", 1)
     data, units = _design(8)
     stop = {"on": False}
     applied, calls = [], []

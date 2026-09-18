@@ -205,7 +205,7 @@
 
 ## فاز ۷ — معماری، قراردادها و ساده‌سازی
 
-- [ ] **T7.1 — تجزیهٔ `blueprint_engine.py` به ۴ ماژول + فاساد re-export**
+- [x] **T7.1 — تجزیهٔ `blueprint_engine.py` به ۴ ماژول + فاساد re-export** `Issue #19` (PR #55)
   مدرک: کالبدشکافی ۸ بلوک با خط (zone-2 C2/MVP3) • جدول نام دقیق توابع هر ماژول (zone-2-crosscheck MVP3).
   شرح: `blueprint_store` (~۲۹۰L: مخزن checkpoint + Budget + پرس‌وجو) • `blueprint_units` (~۲۰۰L: `_run_units` + رسترها + دیوار quota) • `blueprint_stages` (~۱٬۰۵۰L: ۹ جفت build_X/_apply_X stateless) • `blueprint_validate` (~۳۸۰L: ۷ `_check_*` + validate + repair) • فاساد ~۳۰۰L با re-export تا `session.py:35` و `blueprint_runner.py:36` نشکنند. پیش‌نیاز: T2.1 (گارد)؛ هم‌زمان `SCRIPT_DIR` حذف و کامنت `:501` اصلاح (T6.1/T6.4).
 
