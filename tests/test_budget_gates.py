@@ -18,6 +18,7 @@ import time
 import pytest
 
 from lazarus.engine import blueprint_engine as bp
+from lazarus.engine import blueprint_units  # T7.1: patch where the name is read
 
 
 def _design(count):
@@ -34,7 +35,7 @@ def test_the_quota_wall_bills_only_calls_that_happened(monkeypatch, tmp_path):
     """Six calls get through, the next ones are refused, the wall rises, and
     every unit behind it is skipped. The bill must equal the calls made --
     not the units queued."""
-    monkeypatch.setattr(bp, "MAX_WORKERS", 1)
+    monkeypatch.setattr(blueprint_units, "MAX_WORKERS", 1)
     data, units = _design(20)
     served = {"n": 6}
     calls = []
@@ -70,7 +71,7 @@ def test_the_quota_wall_bills_only_calls_that_happened(monkeypatch, tmp_path):
 def test_a_refunded_skip_is_retried_as_new_on_the_next_run(monkeypatch, tmp_path):
     """A unit the wall skipped is neither done nor failed: the next run
     (quota reset) retries it exactly as if it were new."""
-    monkeypatch.setattr(bp, "MAX_WORKERS", 1)
+    monkeypatch.setattr(blueprint_units, "MAX_WORKERS", 1)
     data, units = _design(5)
     served = {"n": 1}
 
