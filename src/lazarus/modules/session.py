@@ -28,6 +28,7 @@ also means the user cannot mutate the session while a thread is writing to it.
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from pathlib import Path
@@ -107,6 +108,90 @@ def _contains_install(message: str) -> bool:
         return True
     # Multi-word verbs ("راه اندازی") survive normalisation as phrases.
     return any(verb in norm for verb in _INSTALL if " " in verb)
+
+
+# ════════════════════════════════════════════════════════════════════
+#  The poll loop's snapshot (T8.1)
+# ════════════════════════════════════════════════════════════════════
+#
+# The build-progress route runs every couple of seconds for the whole of a
+# build and used to pay for a full `Session(cfg())` each time: config.json,
+# the current-project pointer and session.json, opened, read and parsed, only
+# to read one string off the result -- roughly 450 avoidable disk reads across
+# a fifteen-minute build (zone-4, horizontal 7). `snapshot_state` answers the
+# same string from memory while none of the files that decide it has changed.
+#
+# File identity is (inode, mtime_ns, size). Every writer this project has --
+# `projects.write_json`, `Config.save`, the editor's atomic write -- replaces
+# the file rather than editing it in place, so any save changes the identity
+# and the very next poll re-reads. Nothing can be served stale that was not
+# also invisible to a fresh `Session` build: the cache answers the question
+# "what does the disk say *now*", just without re-reading what did not move.
+
+_state_cache: dict[tuple, str] = {}
+_pointer_memo: dict[tuple, str] = {}  # pointer identity -> slug
+
+
+def _file_identity(path) -> tuple | None:
+    """(inode, mtime_ns, size) of a file, or None when it is not there."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def snapshot_state(config) -> str:
+    """
+    The conversation state, memoised against the files that decide it.
+
+    Answers exactly what `Session(config).state` answers -- the `state` field
+    of session.json over the current project, IDLE whenever there is no
+    project or no readable session -- without building a Session. The cache
+    key is the identity of every file on the path to that answer: the
+    pointer, the project manifest and the session file itself. (`cfg()` stays
+    a fresh object per request; only the session reads are spared, which is
+    where the poll's cost was.)
+    """
+    pointer = projects.projects_dir(config) / projects.CURRENT_POINTER
+    pid = _file_identity(pointer)
+    if pid is None:
+        # No pointer: a fresh install, `Session` would answer IDLE.
+        return IDLE
+    slug = _pointer_memo.get(pid)
+    if slug is None:
+        try:
+            slug = pointer.read_text("utf-8").strip()
+        except OSError:
+            slug = ""
+        _pointer_memo.clear()  # one slug per identity; keep the memo bounded
+        _pointer_memo[pid] = slug
+    root = projects.projects_dir(config) / slug
+    key = (pid, slug,
+           _file_identity(root / "project.json"),
+           _file_identity(root / "session.json"))
+    cached = _state_cache.get(key)
+    if cached is not None:
+        return cached
+    state = _snapshot_missing_or_state(config, slug, key)
+    _state_cache[key] = state
+    return state
+
+
+def _snapshot_missing_or_state(config, slug: str, key: tuple) -> str:
+    """Compute the state the way `Session._read` would, from the key's bits."""
+    _, _, meta_id, session_id = key
+    # `projects.load` rejects anything that is not a slug, and a project
+    # without its manifest does not exist; both read as IDLE upstream.
+    if meta_id is None or not slug or slug != projects.slugify(slug):
+        return IDLE
+    stored = None
+    if session_id is not None:
+        root = projects.projects_dir(config) / slug
+        stored = projects.read_json(root / "session.json", default=None)
+    if not isinstance(stored, dict):
+        return IDLE
+    return stored.get("state") or IDLE
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -747,7 +832,15 @@ class Session:
         def work(job):
             lib.use_config(config)
             project.activate()
-            report = executor.Executor(project, job=job).run()
+            # T8.1: `parallel_units` > 1 lets the executor overlap provably
+            # independent instructions. The default (missing, malformed, 1)
+            # is the sequential loop -- conservative by construction.
+            try:
+                parallel = int((config.data or {}).get("parallel_units") or 1)
+            except (TypeError, ValueError):
+                parallel = 1
+            report = executor.Executor(project, job=job,
+                                       parallel=parallel).run()
 
             # A build that did not finish stays at the gate rather than moving
             # on to "built". The executor saved each instruction's status as it

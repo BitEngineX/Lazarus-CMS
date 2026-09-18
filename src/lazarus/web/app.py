@@ -797,7 +797,9 @@ def create_app():
         # whole bar down with it -- at the one moment it is worth looking at.
         # A finished job's own result overrides this below; it settled the
         # state itself and knows it before this read could see it.
-        snap["state"] = chat_session.Session(cfg()).state
+        # T8.1: `snapshot_state` answers the same string `Session(cfg()).state`
+        # would, without rebuilding config/pointer/session reads every 2s.
+        snap["state"] = chat_session.snapshot_state(cfg())
 
         if snap["job_state"] == jobs.RUNNING:
             return jsonify({**snap, "status": "working", "files": [],

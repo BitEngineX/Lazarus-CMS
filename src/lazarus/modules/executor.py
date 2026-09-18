@@ -41,9 +41,11 @@ from __future__ import annotations
 
 import ast
 import builtins
+import hashlib
 import json
 import os
 import re
+import threading
 
 from ..engine import lib, profiles
 from ..engine.assembler import Prompt, assemble
@@ -71,6 +73,35 @@ MAX_ATTEMPTS = 2
 # legitimately reads. A name outside this set used at module level is the
 # class B bug -- visible only at the first import, after the whole build.
 _BUILTINS = frozenset(dir(builtins))
+
+# The two opcodes that observe or gate everything a section produced. They are
+# never batched: a checkpoint decides whether the section is fit to build on,
+# and an audit reads the section's files as they are. Everything else that
+# writes an address is file work and may overlap (T8.1).
+_ORDERING_OPS = ("CHECKPOINT", "VERIFY")
+
+# Hard ceiling on `parallel_units`, wherever the config value came from. Past
+# a handful of in-flight prompts the endpoint rate-limits long before anything
+# local becomes the bottleneck, and every extra in-flight unit widens the
+# blast radius of one bad reply.
+_PARALLEL_CAP = 8
+
+
+def _reply_key(system: str, user: str, max_tokens: int) -> str:
+    """
+    The cache key of one reply: the command plus its effective inputs.
+
+    The assembled prompt already embeds everything the reply depends on -- the
+    reads (as declarations or as the real file text), the correction note, the
+    target file, the forward declarations -- so hashing the full system+user
+    texts with the budget is the same as hashing the instruction together with
+    the world it saw. Anything upstream changing (an artifact rewritten, a
+    gate note added) changes the prompt, changes the key, and a stale entry
+    can never be hit -- invalidation is the key, not a policy layered on top.
+    """
+    material = (f"{len(system)}\x00{system}\x00"
+                f"{len(user)}\x00{user}\x00{max_tokens}")
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
 class ExecutionError(RuntimeError):
@@ -401,7 +432,8 @@ class Executor:
     """
 
     def __init__(self, project, *, ask=None, job=None, editor=None,
-                 blueprint: dict | None = None, program: dict | None = None):
+                 blueprint: dict | None = None, program: dict | None = None,
+                 parallel: int = 1):
         self.project = project
         self.ask = ask or lib.ask_ai
         self.job = job
@@ -413,6 +445,24 @@ class Executor:
         self.profile = profiles.get(
             (self.program.get("target") or {}).get("profile") or profiles.DEFAULT)
         self.artifacts: dict[str, str] = {}
+        # T8.1: how many independent instructions one batch may run at once.
+        # 1 -- the default, and what the session passes unless the config says
+        # otherwise -- is exactly the sequential loop this module always was.
+        try:
+            self.parallel = max(1, min(int(parallel), _PARALLEL_CAP))
+        except (TypeError, ValueError):
+            self.parallel = 1
+        # One thread-local log buffer per batch worker, and two locks: the io
+        # lock serialises the write phase of `_emit` (the editor's journal is
+        # one file, so two workers must not write it at once), the cache lock
+        # guards the reply cache map and its file.
+        self._tls = threading.local()
+        self._io_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
+        self._cache: dict[str, str] = self._load_reply_cache()
+        # addr -> cache keys whose reply this build paid for and whose
+        # instruction has not settled yet (see `_cache_consume`).
+        self._pending: dict[int, list[str]] = {}
 
     # ===== loading =====
 
@@ -429,11 +479,21 @@ class Executor:
     # ===== progress =====
 
     def _log(self, line: str) -> None:
-        if self.job is not None:
+        # Inside a parallel batch the unit's lines are buffered and flushed in
+        # program order once the whole batch has settled (see `_run_batch`):
+        # the chat must read the same sequence it always did, whichever
+        # worker happened to finish first.
+        buffer = getattr(self._tls, "buffer", None)
+        if buffer is not None:
+            buffer.append(line)
+        elif self.job is not None:
             self.job.log(line)
 
     def _step(self, line: str) -> None:
-        if self.job is not None:
+        buffer = getattr(self._tls, "step", None)
+        if buffer is not None:
+            buffer.append(line)
+        elif self.job is not None:
             self.job.step(line)
 
     # ===== artifacts =====
@@ -467,6 +527,71 @@ class Executor:
             if existing is not None:
                 self._remember(instruction, existing)
 
+    # ===== the reply cache (T8.1) =====
+
+    def _reply_cache_path(self):
+        return self.project.engine_dir / "reply_cache.json"
+
+    def _load_reply_cache(self) -> dict[str, str]:
+        data = projects.read_json(self._reply_cache_path(), default=None)
+        if not isinstance(data, dict):
+            return {}
+        return {key: text for key, text in data.items()
+                if isinstance(key, str) and isinstance(text, str)}
+
+    def _cache_put(self, key: str, reply: str, instruction: dict) -> None:
+        with self._cache_lock:
+            self._cache[key] = reply
+            self._pending.setdefault(instruction.get("addr"), []).append(key)
+            self._persist_reply_cache()
+
+    def _cache_consume(self, instruction: dict) -> None:
+        """Drop the entries a settled instruction could still claim.
+
+        An entry is only ever reused while its reply has not been applied to
+        anything: the moment the instruction reaches a status that is written
+        to disk, its replies are history and a later attempt must pay for a
+        fresh one. Entries whose instruction never settled -- the ask crashed,
+        or the process died between the call and `_save` -- stay. That is the
+        whole economy of this cache: a build interrupted between the call and
+        the save replays the reply it already paid for instead of paying
+        twice, and a build that retries a marked failure asks a *changed*
+        prompt (the correction note rides in it) that no entry can answer.
+        """
+        keys = self._pending.pop(instruction.get("addr"), None)
+        if not keys:
+            return
+        with self._cache_lock:
+            for key in keys:
+                self._cache.pop(key, None)
+            self._persist_reply_cache()
+
+    def _persist_reply_cache(self) -> None:
+        # Best effort: the cache saves calls after a crash, so a crash of its
+        # own must never take the build down. Caller holds `_cache_lock`.
+        try:
+            projects.write_json(self._reply_cache_path(), self._cache)
+        except OSError:
+            pass
+
+    def _ask_model(self, user: str, system: str, max_tokens: int,
+                   instruction: dict) -> str:
+        """One model call, through the reply cache. Same contract as `ask`."""
+        key = _reply_key(system, user, max_tokens)
+        cached = self._cache.get(key)
+        if cached is not None:
+            # The hit is registered under this instruction too: the moment
+            # the instruction settles, the entry goes with it, even though
+            # it was an earlier process that paid for it.
+            with self._cache_lock:
+                self._pending.setdefault(instruction.get("addr"), []).append(key)
+            self._log("  $ replaying the reply the last attempt paid for "
+                      "(no call spent)")
+            return cached
+        reply = self.ask(user, system=system, max_tokens=max_tokens)
+        self._cache_put(key, reply, instruction)
+        return reply
+
     # ===== the loop =====
 
     def run(self) -> dict:
@@ -477,6 +602,14 @@ class Executor:
         substring is not a reason to throw away sixty files that are fine. It
         does stop at a checkpoint whose section produced nothing for a file,
         because everything after that point would be built on a hole.
+
+        Instructions run one at a time unless the session passed
+        `parallel > 1`, in which case a contiguous window of provably
+        independent units may overlap (see `_form_batch`). Even then the
+        observable order of the build is the program's: each batch reports
+        in address order, checkpoints and audits still run alone, and a
+        failing batch raises the error of its earliest instruction -- the
+        one the sequential loop would have died at.
         """
         instructions = self.program.get("instructions") or []
         if not instructions:
@@ -497,8 +630,11 @@ class Executor:
         self._log(f"{len(instructions)} instructions, {len(remaining)} to run")
 
         halted = ""
-        for instruction in instructions:
+        index = 0
+        while index < len(instructions):
+            instruction = instructions[index]
             if instruction.get("status") == DONE:
+                index += 1
                 continue
             # A file that has already failed (or landed flawed) MAX_ATTEMPTS
             # times across resumes is not paid for again: the failure is
@@ -509,32 +645,174 @@ class Executor:
                     and (instruction.get("attempts") or 0) >= MAX_ATTEMPTS):
                 self._log(f"  = {instruction['label']}: failed "
                           f"{MAX_ATTEMPTS} times, not attempting again")
+                index += 1
                 continue
             if self.job is not None and self.job.stopping:
                 self._log("stopped on request")
                 break
 
-            self._step(f"{instruction['addr']:>3} {instruction['op']} "
-                       f"{instruction['label']}")
-            halted = ""
+            batch = (self._form_batch(instructions, index)
+                     if self.parallel > 1 else [instruction])
             try:
-                halted = self._execute(instruction)
-            except EditorError as exc:
-                instruction["status"] = FAILED
-                instruction["note"] = str(exc)
-                self._log(f"  ! {exc}")
+                halted = self._run_batch(batch)
             except lib.AIError:
                 # Transport is already retried inside `ask_ai`; reaching here
                 # means the endpoint is out, not that this instruction is bad.
-                # Saving first is what makes the next attempt resume.
+                # Saving first is what makes the next attempt resume -- and
+                # the reply cache keeps whatever the batch already paid for.
                 self._save()
+                self._consume_settled(batch)
                 raise
             self._save()
+            # Every unit that reached a status above has settled; its cached
+            # replies are spent. Units that died mid-ask kept their entries
+            # (see `_cache_consume`) and a resume will replay them.
+            self._consume_settled(batch)
             if halted:
                 self._log(f"halted: {halted}")
                 break
+            index += len(batch)
 
         return self.report(halted)
+
+    def _consume_settled(self, batch: list[dict]) -> None:
+        """Spend the cache entries of every unit that reached a status."""
+        for unit in batch:
+            if unit.get("status") != PENDING:
+                self._cache_consume(unit)
+
+    # ===== batching (T8.1) =====
+
+    @staticmethod
+    def _written_addresses(unit: dict) -> set[str]:
+        """Every address a unit claims: file targets plus memory writes."""
+        return set(unit.get("writes") or [])
+
+    def _form_batch(self, instructions: list[dict], index: int) -> list[dict]:
+        """
+        The contiguous window of instructions one batch may run at once.
+
+        The window starts at `index` and grows only while the next
+        instruction is: not done, not past its attempt cap, file work rather
+        than a checkpoint or an audit, and -- the conflict guard -- provably
+        independent of every unit already seated. Independence comes from the
+        program the compiler wrote: the `depends_on` edges, the addresses
+        each unit writes, and the EXTEND `continues` chain (which is already
+        an edge). A program without the compiler's edges is run strictly one
+        at a time.
+
+        Nothing is ever reordered. The window is contiguous, so a batch is a
+        slice of the schedule run side by side, not a re-planning of it --
+        which is what keeps the chat's event order the one the sequential
+        loop printed.
+        """
+        batch = [instructions[index]]
+        seated = [self._written_addresses(batch[0])]
+        for next_index in range(index + 1, len(instructions)):
+            if len(batch) >= self.parallel:
+                break
+            unit = instructions[next_index]
+            if unit.get("status") == DONE:
+                # A done unit occupies no slot; the window may span it.
+                continue
+            if unit.get("op") in _ORDERING_OPS:
+                break  # a checkpoint or audit observes everything before it
+            if not self._written_addresses(unit):
+                break  # nothing to write: treat as ordering, run it alone
+            if (unit.get("status") in (FAILED, FLAWED)
+                    and (unit.get("attempts") or 0) >= MAX_ATTEMPTS):
+                break  # its skip log keeps its own place in program order
+            if "depends_on" not in unit:
+                break  # a program without the compiler's edges: sequential
+            mine = self._written_addresses(unit)
+            deps = set(unit.get("depends_on") or [])
+            if any(seen["addr"] in deps
+                   or unit["addr"] in (seen.get("depends_on") or [])
+                   or mine & seen_writes
+                   for seen, seen_writes in zip(batch, seated)):
+                break
+            batch.append(unit)
+            seated.append(mine)
+        return batch
+
+    def _run_batch(self, batch: list[dict]) -> str:
+        """
+        Run one batch. A batch of one is the sequential path, unchanged.
+
+        The parallel path runs its members on worker threads and returns
+        only after all of them settled. Logs are buffered per unit and
+        flushed in program order; the first error in program order is the
+        one that surfaces -- the same unit the sequential loop would have
+        stopped at, with the same message and the same accounting for the
+        call it lost.
+        """
+        if len(batch) == 1:
+            return self._run_unit(batch[0])
+
+        sinks: dict[int, dict] = {}
+        errors: dict[int, BaseException] = {}
+        threads = []
+        for unit in batch:
+            sink: dict = {"step": [], "lines": []}
+            sinks[unit["addr"]] = sink
+            thread = threading.Thread(target=self._worker,
+                                      args=(unit, sink, errors), daemon=True)
+            thread.start()
+            threads.append(thread)
+        for thread in threads:
+            thread.join()
+
+        # The chat reads events in program order, whichever worker finished
+        # first: each unit's step line, then its log lines, in addr order.
+        if self.job is not None:
+            for unit in batch:
+                sink = sinks[unit["addr"]]
+                if sink["step"]:
+                    self.job.step(sink["step"][0])
+                for line in sink["lines"]:
+                    self.job.log(line)
+
+        if errors:
+            # The lowest addr is the unit the sequential loop would have
+            # died at. Settled batch members are real progress: their
+            # statuses ride out with the save below exactly as they would
+            # have on their own resumes.
+            first = min(errors)
+            self._save()
+            raise errors[first]
+        return ""
+
+    def _worker(self, unit: dict, sink: dict,
+                errors: dict[int, BaseException]) -> None:
+        """One batch member on its own thread. Never raises: reports."""
+        self._tls.step = sink["step"]
+        self._tls.buffer = sink["lines"]
+        try:
+            self._step(f"{unit['addr']:>3} {unit['op']} {unit['label']}")
+            self._execute(unit)
+        except EditorError as exc:
+            # The same per-unit handling the sequential loop applies.
+            unit["status"] = FAILED
+            unit["note"] = str(exc)
+            self._log(f"  ! {exc}")
+        except Exception as exc:  # AIError today; a bug must not pass silently
+            errors[unit["addr"]] = exc
+        finally:
+            self._tls.step = None
+            self._tls.buffer = None
+
+    def _run_unit(self, instruction: dict) -> str:
+        """The sequential path, exactly as it has always run."""
+        self._step(f"{instruction['addr']:>3} {instruction['op']} "
+                   f"{instruction['label']}")
+        try:
+            halted = self._execute(instruction)
+        except EditorError as exc:
+            instruction["status"] = FAILED
+            instruction["note"] = str(exc)
+            self._log(f"  ! {exc}")
+            return ""
+        return halted
 
     def _execute(self, instruction: dict) -> str:
         """Run one instruction. Returns a halt reason, or "" to continue."""
@@ -588,7 +866,7 @@ class Executor:
                 prompt.est_tokens + max(1, len(correction) // 4))
 
         budget = self._budget(instruction)
-        reply = self.ask(prompt.user, system=prompt.system, max_tokens=budget)
+        reply = self._ask_model(prompt.user, prompt.system, budget, instruction)
         code = extract_code(reply, target)
         fatal, soft = check_file(instruction, code, target)
 
@@ -599,7 +877,7 @@ class Executor:
             # a correction and appending another doubled it in the reply.
             retry = original_user + _CORRECTION.format(
                 reasons="\n".join(f"- {p}" for p in fatal + soft), target=target)
-            reply = self.ask(retry, system=prompt.system, max_tokens=budget)
+            reply = self._ask_model(retry, prompt.system, budget, instruction)
             second = extract_code(reply, target)
             again = check_file(instruction, second, target)
             # Keep the better of the two rather than the later one: a retry
@@ -615,8 +893,13 @@ class Executor:
             self._log(f"  ! {target}: {fatal[0]}")
             return
 
-        self._write(instruction, target, code)
-        self._remember(instruction, self.editor.read(target))
+        # The write phase holds the io lock: batch units write different
+        # files, but the editor's journal and its backups are shared state,
+        # and the expensive part -- the ask, the extraction, the checks --
+        # stays outside the lock on purpose.
+        with self._io_lock:
+            self._write(instruction, target, code)
+            self._remember(instruction, self.editor.read(target))
 
         if soft:
             instruction["attempts"] = instruction.get("attempts", 0) + 1
@@ -662,8 +945,8 @@ class Executor:
     def _verify(self, instruction: dict) -> None:
         """An audit: no file, one JSON report, straight into the todo list."""
         prompt = self._prompt_for(instruction)
-        reply = self.ask(prompt.user, system=prompt.system,
-                         max_tokens=self._budget(instruction))
+        reply = self._ask_model(prompt.user, prompt.system,
+                                self._budget(instruction), instruction)
         report = lib.extract_json(reply, want="object")
         check = (instruction.get("operands") or {}).get("check") or \
             instruction["label"]
