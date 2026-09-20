@@ -1,3 +1,3 @@
 """Lazarus - AI-Powered CMS"""
 
-__version__ = "5.10.3"
+__version__ = "5.12.0"
