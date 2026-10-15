@@ -459,6 +459,29 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True
                 if record(publish(src, output_dir, job=job)):
                     if record(runtime.start(src, job=job)):
                         record(runtime.smoke_probe(src, job=job))
+                        # The site answers; now prove it works like a user
+                        # would. The runtime agent hits every route, reads
+                        # any traceback, and repairs what breaks -- this is
+                        # what turns "the build succeeded" into "the site
+                        # actually works."
+                        if repair and fixer is not None and ask is not None:
+                            from . import runtime_agent, runtime as _rt
+                            _step(job, "runtime agent: testing the deployed site")
+                            _state = _rt.status(src)
+                            if _state["running"]:
+                                runtime_agent.install_site(_state["url"])
+                            agent = runtime_agent.run(
+                                src, ask, job=job)
+                            repairs["runtime_agent"] = {
+                                "ok": agent["ok"],
+                                "fixed": agent.get("fixed", []),
+                                "reason": "; ".join(agent.get("errors", []))[:500],
+                            }
+                            if agent.get("fixed"):
+                                _log(job, "  runtime agent fixed: "
+                                     + ", ".join(agent["fixed"]))
+                                # Re-probe after the agent's repairs.
+                                record(runtime.smoke_probe(src, job=job))
         else:
             _log(job, "not publishing: the backend does not import, so the "
                       "site would answer no data")
