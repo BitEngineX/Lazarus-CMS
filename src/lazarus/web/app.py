@@ -60,10 +60,34 @@ OUTPUT_PORT_RANGE = (5200, 5299)
 # may run, but it gets no network (no fetch, no websockets, no beacons), no
 # form submission, no plugins and no framing: model-written content must be
 # able to render without being able to reach the admin plane or anyone else.
+# "No framing" relaxes exactly one way (FD): `create_output_app` accepts the
+# ADMIN plane's origins as frame-ancestors so the chat page can embed the
+# live preview. Nothing else may frame it -- and the directive stays 'none'
+# when no ancestor list is passed, which is how every non-FD caller gets it.
 OUTPUT_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
               "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
               "connect-src 'none'; form-action 'none'; object-src 'none'; "
               "base-uri 'none'; frame-ancestors 'none'")
+
+
+def output_csp(frame_ancestors=None):
+    """The output CSP, with framing opened only for the origins named.
+
+    The preview iframe in the chat page is an admin-origin document framing
+    an output-origin document. CSP frame-ancestors is checked against the
+    EMBEDDING page's origin, so listing the admin plane here -- and nothing
+    else -- is precisely the grant the feature needs: a hostile third-party
+    page framing generated content is still refused, and generated content
+    framing the admin plane keeps being refused by the admin's own
+    X-Frame-Options: DENY.
+    """
+    if not frame_ancestors:
+        return OUTPUT_CSP
+    origins = " ".join(o for o in frame_ancestors if isinstance(o, str) and o)
+    if not origins:
+        return OUTPUT_CSP
+    return OUTPUT_CSP.replace("frame-ancestors 'none'",
+                              "frame-ancestors " + origins)
 
 
 class _RecentSet:
@@ -246,6 +270,59 @@ def _progress(snap):
     return " · ".join(parts)
 
 
+# How much edit history the FM payload ships. Chips render at the top of the
+# chat; forty entries would be a wall, twelve is a usable strip.
+FM_EDITS_MAX = 12
+
+
+def _fm_payload(config, sess, output_url=""):
+    """
+    The Fast Mode block the chat page reads: mode, budgets, site, history.
+
+    Every number here comes from `config.fast_mode` (the single source,
+    config.py) -- the template hardcodes none of them. The session-supplied
+    fields (site_url, smoke, edits, degraded) are read best-effort: they
+    exist once FC's chat edit loop records them, and read as empty before
+    that, so the UI ships now and fills in as the pipeline grows. The same
+    reasoning covers the event feed A's telemetry and C's edit events will
+    publish through -- the page consumes them when they appear, and until
+    then the poll loop's own finish signal does the refreshing.
+    """
+    fm = config.data.get("fast_mode")
+    if not isinstance(fm, dict):
+        fm = {}
+    data = sess.data if sess is not None else {}
+    if not isinstance(data, dict):
+        data = {}
+    state = (sess.state if sess is not None else "") or ""
+
+    def _str(value):
+        return value if isinstance(value, str) else ""
+
+    site_url = _str(data.get("site_url"))
+    edits = data.get("edits")
+    if not isinstance(edits, list):
+        edits = []
+    edits = [e for e in edits if isinstance(e, (str, dict))][-FM_EDITS_MAX:]
+    return {
+        "mode": config.data.get("build_depth") or "quick",
+        "default_mode": _str(fm.get("default_depth")) or "quick",
+        "budgets": fm.get("stage_budgets") if isinstance(fm.get("stage_budgets"), dict) else {},
+        "total_seconds": fm.get("total_seconds") if isinstance(fm.get("total_seconds"), int) else None,
+        "max_calls": fm.get("max_calls") if isinstance(fm.get("max_calls"), int) else None,
+        "site": {
+            "live": state == "live",
+            "url": site_url,
+            "output_url": _str(output_url),
+        },
+        # One honest line each, recorded by the pipeline when it has one.
+        # Absent (until FA/FC land) simply means "nothing claimed".
+        "smoke": _str(data.get("smoke")),
+        "degraded": _str(data.get("degraded")),
+        "edits": edits,
+    }
+
+
 def _saved_model(config, index):
     """
     The saved model entry an index refers to, or None.
@@ -329,13 +406,13 @@ def _key_destination_error(config, api_url):
             "میزبان محلی یا دامنهٔ مجاز در api_url_allowlist مجاز است")
 
 
-def _serve(path):
+def _serve(path, csp=OUTPUT_CSP):
     ext = path.suffix.lower()
     ct = CONTENT_TYPES.get(ext, "application/octet-stream")
     headers = {"Content-Type": ct}
     # Generated content is model-written: hard CSP + nosniff on every page.
     if ext == ".html":
-        headers["Content-Security-Policy"] = OUTPUT_CSP
+        headers["Content-Security-Policy"] = csp
         headers["X-Content-Type-Options"] = "nosniff"
     # Serve SVG as download to prevent inline script execution
     if ext == ".svg":
@@ -345,7 +422,7 @@ def _serve(path):
     return path.read_bytes(), 200, headers
 
 
-def create_output_app(output_dir):
+def create_output_app(output_dir, frame_ancestors=None):
     """
     The generated site's own origin: static output, nothing else.
 
@@ -357,9 +434,15 @@ def create_output_app(output_dir):
     fetch and form submission outright, so a hostile page can render but
     cannot call home, and the admin cookie it inevitably shares by host
     buys it nothing: there is nothing here to authenticate to.
+
+    `frame_ancestors` names the origins allowed to embed this content in an
+    iframe -- the Fast Mode preview panel is the one legitimate embedder
+    (the admin plane itself). Everything about the CSP except that single
+    directive stays as tight as before.
     """
     output_dir = Path(output_dir)
     app = Flask(__name__)
+    csp = output_csp(frame_ancestors)
 
     @app.after_request
     def hard_headers(response):
@@ -370,7 +453,7 @@ def create_output_app(output_dir):
     def index():
         index_file = output_dir / "index.html"
         if index_file.is_file():
-            return _serve(index_file)
+            return _serve(index_file, csp)
         return "Nothing has been built yet.", 200
 
     @app.route("/preview/<path:filename>")
@@ -378,33 +461,55 @@ def create_output_app(output_dir):
         path = _safe_output_path(output_dir, filename)
         if path is None:
             return "Not found", 404
-        return _serve(path)
+        return _serve(path, csp)
 
     @app.route("/<path:filename>")
     def serve_file(filename):
         path = _safe_output_path(output_dir, filename)
         if path is None:
             return "Not found", 404
-        return _serve(path)
+        return _serve(path, csp)
 
     return app
 
 
-def start_output_app(config, *, host="127.0.0.1") -> str:
+def admin_frame_origins(host, port):
+    """The origins the admin plane answers on, for the output CSP.
+
+    Loopback gets both spellings because a browser treats localhost and
+    127.0.0.1 as different origins. A concrete host argument (a LAN IP, a
+    container name) is added as-is; 0.0.0.0 means "every interface", which
+    is not an origin a browser can name -- loopback still works for the
+    local preview, and a remote deployment that wants remote framing names
+    itself in a future config key, not here.
+    """
+    if not port:
+        return None
+    hosts = ["localhost", "127.0.0.1"]
+    if host and host not in ("0.0.0.0", "", "localhost", "127.0.0.1"):
+        hosts.append(host)
+    return [f"http://{h}:{int(port)}" for h in hosts]
+
+
+def start_output_app(config, *, host="127.0.0.1", admin_port=0) -> str:
     """
     Run the output app on its own port, in a daemon thread.
 
     Returns the site's URL, or "" when no port was free -- in which case the
     generated site is simply unreachable, not silently merged back into the
     admin origin. Called from `__main__` at boot; the URL it returns is what
-    the admin app's templates link to.
+    the admin app's templates link to. `admin_port` is the port the admin
+    plane itself listens on: it becomes the one frame-ancestor the output
+    CSP allows, so the chat page's preview iframe can embed the output
+    origin. Zero (or unset) keeps the historical un-embeddable policy.
     """
     from ..modules import runtime  # local: pulls the toolchain stack lazily
     try:
         port = runtime.free_port(*OUTPUT_PORT_RANGE)
     except RuntimeError:
         return ""
-    output_app = create_output_app(config.output_dir)
+    output_app = create_output_app(
+        config.output_dir, frame_ancestors=admin_frame_origins(host, admin_port))
     threading.Thread(
         target=lambda: output_app.run(host=host, port=port, debug=False,
                                       use_reloader=False),
@@ -785,6 +890,13 @@ def create_app():
 
         snap = job.snapshot()
         snap["log"] = snap["log"][-POLL_LOG_LINES:]
+        # Fast Mode block: the same mode/budget/site facts the history route
+        # ships, so a running poll can move the budgeted stage bar and the
+        # edit-mode state without a second request.
+        config = cfg()
+        sess = chat_session.Session(config)
+        snap["fm"] = _fm_payload(config, sess,
+                                 app.config.get("OUTPUT_URL", ""))
         # "state" is the conversation's state everywhere the page reads it, so
         # the job's own lifecycle travels under its own name instead of
         # overwriting that in the merge below.
@@ -797,7 +909,7 @@ def create_app():
         # whole bar down with it -- at the one moment it is worth looking at.
         # A finished job's own result overrides this below; it settled the
         # state itself and knows it before this read could see it.
-        snap["state"] = chat_session.Session(cfg()).state
+        snap["state"] = sess.state
 
         if snap["job_state"] == jobs.RUNNING:
             return jsonify({**snap, "status": "working", "files": [],
@@ -991,12 +1103,17 @@ def create_app():
         # bar until the next message, which reads as "the build was lost" on
         # exactly the stage that takes fifteen minutes.
         running = jobs.registry.active()
-        sess = chat_session.Session(cfg())
+        config = cfg()
+        sess = chat_session.Session(config)
         return jsonify({
             "history": Memory().get_history(limit=50),
             "state": sess.state,
             "job": running.id if running is not None else "",
             "resume_hint": sess.resume_hint(),
+            # Fast Mode: mode, budgets, live-site state and edit history, all
+            # from config.fast_mode and the session file -- the page draws the
+            # mode card, the budgeted stage bar and the preview panel from it.
+            "fm": _fm_payload(config, sess, app.config.get("OUTPUT_URL", "")),
         })
 
     @app.route("/api/save-depth", methods=["POST"])

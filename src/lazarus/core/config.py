@@ -1,4 +1,5 @@
 """Config Management - credentials are hashed, never stored in plaintext."""
+import copy
 import hashlib
 import hmac
 import json
@@ -10,6 +11,35 @@ from pathlib import Path
 _HASH_NAME = "sha256"
 _ITERATIONS = 200_000
 _SALT_BYTES = 16
+
+# Fast Mode budgets, straight from docs/fast-mode-spec.md §2 (the owner's
+# "first output under 2000 seconds" directive). This dict is the SINGLE
+# SOURCE for those numbers: the chat UI reads them through /api/chat-history
+# (no hardcoded seconds in any template), and engine/lib's Budget object
+# (agent A's FA) binds to the same keys. Changing a budget here changes it
+# everywhere -- a number that lives in two places is already a lie.
+#
+# Stage keys match the job kinds the UI's stage bar tracks. The spec's rows
+# map onto them like this:
+#   proposal  = spec row 2 (quick proposal, one call)            -> 180s
+#   blueprint = spec row 3 (single-call ISA map, <=12 units)     -> 420s
+#   build     = spec row 4 (compile+assemble+execute, all local) ->  90s
+#   install   = spec rows 5+6 (build+publish without venv/npm,   -> 960s
+#               plus the capped runtime agent: 720 + 240)
+#   compile   = kept for the stage node that has no job of its own
+# "intake" (60s) is interactive chat, not a job, so the bar never runs it.
+FAST_MODE_DEFAULTS = {
+    "default_depth": "quick",
+    "stage_budgets": {
+        "proposal": 180,
+        "blueprint": 420,
+        "compile": 90,
+        "build": 90,
+        "install": 960,
+    },
+    "total_seconds": 2000,
+    "max_calls": 17,
+}
 
 # A real PBKDF2 hash, computed lazily once, to burn time against: a wrong
 # username must cost the same as a wrong password, or the response timing
@@ -65,6 +95,11 @@ class Config:
             # (React frontend, npm, the full profile) is the deliberate upgrade,
             # chosen in settings -- not a 2-6 hour surprise on the first try.
             "build_depth": "quick",
+            # deepcopy, not dict(): FAST_MODE_DEFAULTS nests a budgets dict,
+            # and a shallow copy would share that dict between every Config
+            # instance and the module global -- one tuned budget silently
+            # re-tuning all of them.
+            "fast_mode": copy.deepcopy(FAST_MODE_DEFAULTS),
             "is_first_run": True,
         }
         # Plaintext is kept ONLY in memory for this process so __main__ can
@@ -101,6 +136,17 @@ class Config:
         self.data.setdefault("domain", "")
         self.data.setdefault("trust_proxy", False)
         self.data.setdefault("build_depth", "quick")
+        # Fast Mode: fill missing keys individually so a config written by an
+        # older version picks up new budget entries without losing ones the
+        # operator has already tuned.
+        fm = self.data.get("fast_mode")
+        if not isinstance(fm, dict):
+            fm = {}
+            self.data["fast_mode"] = fm
+        for key, value in FAST_MODE_DEFAULTS.items():
+            fm.setdefault(key,
+                          copy.deepcopy(value) if isinstance(value, (dict, list))
+                          else value)
         self.data.setdefault("is_first_run", False)
 
         # Older versions never cleared is_first_run after setup. If the username

@@ -39,7 +39,9 @@ def main():
     # Generated content gets its own origin (T1.2): the admin app never
     # serves output files, so a model-written page cannot reach the admin
     # API same-origin. The URL lands in app.config for the templates.
-    output_url = start_output_app(config, host=args.host)
+    # admin_port feeds the output CSP's frame-ancestors (FD): the chat page's
+    # preview iframe is the one embedder allowed to frame the output origin.
+    output_url = start_output_app(config, host=args.host, admin_port=args.port)
     app.config["OUTPUT_URL"] = output_url
 
     print()
