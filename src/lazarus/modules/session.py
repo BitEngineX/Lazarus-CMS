@@ -146,6 +146,16 @@ _MESSAGES = {
                             "شکسته‌اند:\n{details}\n"
                             "اگر دوباره بگویید، همان‌ها را از نو تلاش می‌کنم."),
         "blueprint_retry": ("این بار {count} بخشِ شکسته را از نو تلاش می‌کنم."),
+        "blueprint_quick": ("نقشهٔ فنی با یک کال آماده شد: {pages} صفحه، "
+                            "{entities} موجودیت — {calls} کال، {seconds} ثانیه. "
+                            "تأیید می‌کنید تا برنامهٔ ساخت را کامپایل کنم؟"),
+        # Degrade is the design, not a failure: the model said nothing usable
+        # and the template pack filled the gaps. The reasons say which.
+        "blueprint_quick_degraded": ("نقشهٔ فنی آماده شد، اما با تکمیل "
+                                     "قاعده‌محور از قالب‌های پیش‌فرض: "
+                                     "{pages} صفحه — چون {reasons}. "
+                                     "می‌توانید تأیید کنید یا در تنظیمات، حالت "
+                                     "Standard را برای نقشهٔ کامل‌تر برگزینید."),
         "blueprint_no_revise": ("در این مرحله فقط می‌توانم تأیید بگیرم یا به "
                                 "پروپوزال برگردم. برای تغییر، بنویسید «برگرد»."),
         "back_to_proposal": "برگشتیم به پروپوزال. چه چیزی را عوض کنم؟",
@@ -207,6 +217,15 @@ _MESSAGES = {
                             "have failed repeatedly:\n{details}\n"
                             "Say the word again and I will retry those."),
         "blueprint_retry": "Retrying {count} failed unit(s) this time.",
+        "blueprint_quick": ("The blueprint is ready from one call: "
+                            "{pages} pages, {entities} entities — "
+                            "{calls} call(s), {seconds}s. Approve it so I "
+                            "can compile the build program?"),
+        "blueprint_quick_degraded": ("The blueprint is ready, but filled "
+                                     "rule-based from the default templates: "
+                                     "{pages} pages — because {reasons}. "
+                                     "Approve it, or pick Standard in the "
+                                     "settings for a fuller design."),
         "blueprint_no_revise": ("At this stage I can only take approval or go "
                                 "back to the proposal. Say \"back\" to revise."),
         "back_to_proposal": "Back at the proposal. What should I change?",
@@ -600,12 +619,21 @@ class Session:
         # "N units remain" comes back forever.
         retry = bool(self.data.get("blueprint_stuck"))
         self.data["blueprint_stuck"] = False
+        # The settings page's depth chooses the blueprint path too: quick is
+        # the one-call map (spec row 3: <=3 calls / 420s, degrade fills every
+        # gap from the template pack instead of retrying), standard keeps the
+        # resumable ten-stage loop. Before 5.13.1 the session always walked
+        # the standard loop -- the released quick map was never wired in, and
+        # a single API hiccup mid-marathon looked like the counter lost work.
+        depth = (self.config.data or {}).get("build_depth") or "quick"
+        if depth not in ("standard", "quick"):
+            depth = "quick"
 
         def work(job):
             lib.use_config(self.config)
             project.activate()
             proposal = proposal_engine.load_proposal(str(project.proposal_path))
-            if retry:
+            if retry and depth == "standard":
                 design = blueprint_engine.load_blueprint(
                     str(project.blueprint_path))
                 cleared = blueprint_engine.clear_attempts(design)
@@ -613,14 +641,37 @@ class Session:
                     blueprint_engine.save_blueprint(
                         design, str(project.blueprint_path))
                     job.log(self._text("blueprint_retry", count=cleared))
+            if depth == "standard":
+                # A resume lands here with the units the previous run
+                # checkpointed. Saying so is what keeps "4/10" from reading
+                # as lost work.
+                try:
+                    prior = blueprint_engine.load_blueprint(
+                        str(project.blueprint_path))
+                    done_before = len((prior.get("progress") or {}).get(
+                        "completed") or [])
+                except Exception:
+                    done_before = 0
+                if done_before:
+                    job.log(f"ادامه از دیسک: {done_before} بخش انجام‌شده "
+                            "پرش می‌خورد")
             try:
-                blueprint = blueprint_engine.build_blueprint(
-                    proposal,
-                    path=str(project.blueprint_path),
-                    proposal_path=str(project.proposal_path),
-                    retry_failed=retry,
-                    progress=_stage_reporter(job, blueprint_engine.STAGE_COUNT),
-                    should_stop=lambda: job.stopping)
+                if depth == "quick":
+                    blueprint = blueprint_engine.quick_blueprint(
+                        proposal,
+                        path=str(project.blueprint_path),
+                        proposal_path=str(project.proposal_path),
+                        progress=lambda m: job.log(m),
+                        should_stop=lambda: job.stopping)
+                else:
+                    blueprint = blueprint_engine.build_blueprint(
+                        proposal,
+                        path=str(project.blueprint_path),
+                        proposal_path=str(project.proposal_path),
+                        retry_failed=retry,
+                        progress=_stage_reporter(job,
+                                                 blueprint_engine.STAGE_COUNT),
+                        should_stop=lambda: job.stopping)
             except Exception:
                 # A raise here is not the same as losing the work: every unit
                 # is checkpointed as it finishes, so the design on disk is
@@ -632,6 +683,25 @@ class Session:
                 # identical but meant the checkpoint was unreachable.
                 self._settle(PROPOSAL_REVIEW)
                 raise
+
+            quick = (blueprint or {}).get("quick")
+            if quick:
+                # Complete by construction: degrade fills every gap from the
+                # template pack, so the standard completeness ledger does not
+                # apply -- its completed list holds the one "quick" marker,
+                # not the standard unit keys, and remaining_units() would
+                # misread a finished quick design as half-built.
+                self._settle(BLUEPRINT_REVIEW)
+                key = ("blueprint_quick_degraded" if quick.get("degraded")
+                       else "blueprint_quick")
+                return self._say(self._text(
+                    key,
+                    pages=quick.get("pages", 0),
+                    entities=quick.get("entities", 0),
+                    calls=quick.get("calls", 0),
+                    seconds=quick.get("seconds", 0),
+                    reasons="؛ ".join(quick.get("degraded_reasons") or [])
+                            or "the model was unreachable"))
 
             if job.stopping:
                 # The engine returned at a safe boundary -- between stages,
@@ -961,6 +1031,24 @@ class Session:
 _STAGE_LINE = re.compile(r"\[(\d+)\s*/\s*(\d+)\]\s*(.*)")
 
 
+# The engine announces stages in English ("[6/10] mapping entities onto
+# tables..."); the bubble and the stage bar speak Persian. The numbered
+# stage names are a fixed set of ten, so a map is honest here -- an unknown
+# label falls through to the raw text.
+_STAGE_LABELS_FA = {
+    1: "خواندن پیش‌زمینهٔ پروژه",
+    2: "طراحی معماری",
+    3: "نام‌گذاری کلاس‌ها",
+    4: "طراحی کلاس‌ها",
+    5: "قرارداد متدها",
+    6: "نگاشت موجودیت‌ها روی جدول‌ها",
+    7: "صفحه‌ها",
+    8: "اندپوینت‌ها",
+    9: "موارد استفاده",
+    10: "اعتبارسنجی و ترمیم",
+}
+
+
 def _stage_reporter(job, total: int):
     """
     A `progress` callback that also drives the job's step counter.
@@ -971,19 +1059,34 @@ def _stage_reporter(job, total: int):
     the fifteen minutes the stage takes. Every line still reaches the log; the
     numbered ones additionally move the counter, which is what the progress bar
     and the chat bubble read.
+
+    The counter only ever moves forward. A resumed run re-announces the
+    earlier stages that still have leftover units -- the disk checkpoints are
+    intact, but a counter that walks back reads as lost work, which is
+    exactly what the owner reported on 5.13.0. The backward announcement
+    keeps the bar where it was and says plainly what is happening instead.
     """
     job.plan(total)
+    high = 0  # the highest stage this run has announced
 
     def report(message: str) -> None:
+        nonlocal high
         job.log(message)
         found = _STAGE_LINE.search(str(message))
         if not found:
             return
         index, declared, label = found.groups()
+        index = int(index)
         # The engine's own denominator wins: it knows how many stages it runs,
         # and hardcoding a second copy here is how the two drift apart.
         job.plan(int(declared) or total)
-        job.at(int(index), label.strip().rstrip(".") or f"stage {index}")
+        if index >= high:
+            high = index
+            fa = _STAGE_LABELS_FA.get(index)
+            job.at(index, fa or (label.strip().rstrip(".") or f"stage {index}"))
+        else:
+            job.at(high, f"تکمیل بخش‌های عقب‌ماندهٔ مرحلهٔ {index} از "
+                         f"{declared} — بخش‌های انجام‌شده از دیسک پرش می‌خورند")
 
     return report
 

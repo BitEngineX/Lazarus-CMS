@@ -438,13 +438,21 @@ def test_only_stable_states_are_written_to_disk(config, registry):
 # path -- a raise, or a return with units still owed -- skipped the transition
 # and left the session wherever it already was. These pin both paths.
 
-def _blueprint_ready(config, registry, monkeypatch, outcome):
-    """Run the blueprint stage with the engine replaced, and settle."""
+def _blueprint_ready(config, registry, monkeypatch, outcome, depth="quick"):
+    """Run the blueprint stage with the engine replaced, and settle.
+
+    The depth decides which engine the session dispatches (quick: the
+    one-call map, standard: the ten-stage loop), so the test says which one
+    it means and the patch lands on that exact seam.
+    """
     project = projects.get(config, "a shop")
     projects.set_current(config, project)
+    config.data["build_depth"] = depth
     monkeypatch.setattr(S.lib, "has_key", lambda: True)
     monkeypatch.setattr(S.proposal_engine, "load_proposal", lambda path: {})
-    monkeypatch.setattr(S.blueprint_engine, "build_blueprint", outcome)
+    monkeypatch.setattr(S.blueprint_engine,
+                        "quick_blueprint" if depth == "quick"
+                        else "build_blueprint", outcome)
 
     sess = S.Session(config, registry=registry)
     sess.data["state"] = S.PROPOSAL_REVIEW
@@ -490,7 +498,8 @@ def test_the_fixtures_agree_with_the_engine():
 def test_a_finished_blueprint_opens_the_next_gate(config, registry, monkeypatch):
     """The happy path, stated once: complete work moves the conversation on."""
     job, after = _blueprint_ready(config, registry, monkeypatch,
-                                  lambda *a, **k: _units(_WHOLE))
+                                  lambda *a, **k: _units(_WHOLE),
+                                  depth="standard")
     assert after.state == S.BLUEPRINT_REVIEW
     assert job.state == jobs.DONE
 
@@ -506,7 +515,8 @@ def test_a_blueprint_that_raises_leaves_a_gate_that_resumes(config, registry,
     def explode(*a, **k):
         raise RuntimeError("quota exhausted")
 
-    job, after = _blueprint_ready(config, registry, monkeypatch, explode)
+    job, after = _blueprint_ready(config, registry, monkeypatch, explode,
+                                  depth="standard")
     assert job.state == jobs.FAILED
     assert after.state == S.PROPOSAL_REVIEW, "a failed stage stranded the session"
     assert S._matches("بله", S._YES), "the state it settled on must accept a resume"
@@ -522,7 +532,7 @@ def test_a_half_built_blueprint_does_not_pass_as_finished(config, registry,
     """
     half = _units(_WHOLE - 2)
     job, after = _blueprint_ready(config, registry, monkeypatch,
-                                  lambda *a, **k: half)
+                                  lambda *a, **k: half, depth="standard")
     assert job.state == jobs.DONE
     assert after.state == S.PROPOSAL_REVIEW
     assert job.result["status"] == S.ERROR
@@ -545,11 +555,11 @@ def test_engine_log_lines_become_a_step_count():
     assert job.total == 10, "the total is known before the first line arrives"
 
     report("  [1/10] reading the proposal...")
-    assert (job.done, job.now) == (1, "reading the proposal")
+    assert (job.done, job.now) == (1, "خواندن پیش‌زمینهٔ پروژه")
     report("wrote a file")                    # unnumbered: log only
     assert job.done == 1
-    report("  [4/10] naming classes, one call per module...")
-    assert (job.done, job.now) == (4, "naming classes, one call per module")
+    report("  [4/10] designing each class...")
+    assert (job.done, job.now) == (4, "طراحی کلاس‌ها")
     assert len(job.snapshot()["log"]) == 3, "an unnumbered line was dropped from the log"
 
 
@@ -560,6 +570,111 @@ def test_a_resumed_stage_never_reads_as_going_backwards():
     report("[7/10] tables")
     report("[3/10] a late line from a stage that was already done")
     assert job.done == 7
+
+
+def test_a_backwards_announcement_says_what_is_happening():
+    """
+    The owner's report on 5.13.0: an API hiccup ended the run, the resume
+    re-announced stage 4, and the note read as progress being lost. The
+    counter stays at its high-water mark and the note names the truth.
+    """
+    job = jobs.Job("blueprint", "blueprint")
+    report = S._stage_reporter(job, 10)
+    report("  [6/10] mapping entities onto tables...")
+    report("  [4/10] designing each class...")
+    snap = job.snapshot()
+    assert snap["done"] == 6, "the counter must not regress"
+    assert "عقب‌مانده" in snap["now"], "the note must name the resume"
+    assert "4" in snap["now"], "the note must say which stage is being finished"
+    log = snap["log"]
+    assert any("designing each class" in line for line in log), \
+        "the raw line still reaches the log"
+
+
+def test_the_stage_note_speaks_persian():
+    """The engine's English announcements render as Persian stage names."""
+    job = jobs.Job("blueprint", "blueprint")
+    report = S._stage_reporter(job, 10)
+    report("  [6/10] mapping entities onto tables...")
+    assert job.snapshot()["now"] == "نگاشت موجودیت‌ها روی جدول‌ها"
+
+
+def test_quick_depth_dispatches_the_one_call_blueprint(config, registry,
+                                                      monkeypatch):
+    """
+    The seam the owner's report exposed: the released 5.13.0 shipped the
+    quick map as a library, but the session kept walking the ten-stage
+    standard loop even in quick mode. The default depth must dispatch to
+    the one-call engine -- and never to the marathon.
+    """
+    seen = {"quick": 0, "standard": 0}
+
+    def quick_outcome(*a, **k):
+        seen["quick"] += 1
+        return {"quick": {"calls": 1, "seconds": 2.0, "pages": 8,
+                          "entities": 5, "degraded": False,
+                          "degraded_reasons": []},
+                "progress": {"completed": ["quick"]}}
+
+    def standard_outcome(*a, **k):
+        seen["standard"] += 1
+        return _units(_WHOLE)
+
+    project = projects.get(config, "a shop")
+    projects.set_current(config, project)
+    monkeypatch.setattr(S.lib, "has_key", lambda: True)
+    monkeypatch.setattr(S.proposal_engine, "load_proposal", lambda path: {})
+    monkeypatch.setattr(S.blueprint_engine, "quick_blueprint", quick_outcome)
+    monkeypatch.setattr(S.blueprint_engine, "build_blueprint",
+                        standard_outcome)
+
+    sess = S.Session(config, registry=registry)
+    sess.data["state"] = S.PROPOSAL_REVIEW
+    sess.save()
+    out = sess.handle("بله")
+    job = registry.get(out["job"])
+    for _ in range(500):
+        if job.state != jobs.RUNNING:
+            break
+        time.sleep(0.01)
+
+    assert seen == {"quick": 1, "standard": 0}, \
+        "quick depth must take the one-call path only"
+    after = S.Session(config, registry=registry)
+    assert after.state == S.BLUEPRINT_REVIEW
+    assert "یک کال" in job.result["response"]
+
+
+def test_quick_degrade_is_named_openly(config, registry, monkeypatch):
+    """When the model is unreachable the template fill says why, in place."""
+    def quick_outcome(*a, **k):
+        return {"quick": {"calls": 1, "seconds": 1.0, "pages": 6,
+                          "entities": 4, "degraded": True,
+                          "degraded_reasons": ["the API was unreachable"]},
+                "progress": {"completed": ["quick"]}}
+
+    project = projects.get(config, "a shop")
+    projects.set_current(config, project)
+    monkeypatch.setattr(S.lib, "has_key", lambda: True)
+    monkeypatch.setattr(S.proposal_engine, "load_proposal", lambda path: {})
+    monkeypatch.setattr(S.blueprint_engine, "quick_blueprint", quick_outcome)
+
+    sess = S.Session(config, registry=registry)
+    sess.data["state"] = S.PROPOSAL_REVIEW
+    sess.save()
+    out = sess.handle("بله")
+    job = registry.get(out["job"])
+    for _ in range(500):
+        if job.state != jobs.RUNNING:
+            break
+        time.sleep(0.01)
+
+    assert job.state == jobs.DONE
+    assert "قالب" in job.result["response"], "the degrade is named"
+    assert "unreachable" in job.result["response"], "the reason travels"
+    after = S.Session(config, registry=registry)
+    assert after.state == S.BLUEPRINT_REVIEW, \
+        "a degraded quick blueprint is still complete -- it opens the gate"
 
 
 def test_a_numbered_job_finishes_full_and_not_one_over():
@@ -639,6 +754,8 @@ def _boom(*a, **k):
 
 
 def test_a_dead_blueprint_lands_on_a_gate_that_resumes(config, registry):
+    config.data["build_depth"] = "standard"
+
     def arrange(patch):
         patch.setattr(S.proposal_engine, "load_proposal", lambda path: {})
         patch.setattr(S.blueprint_engine, "build_blueprint", _boom)
@@ -728,6 +845,7 @@ def test_a_stuck_blueprint_names_the_unit_and_retries_next_time(config, registry
     design = _failed_twice()
     seen = []
 
+    config.data["build_depth"] = "standard"
     monkeypatch.setattr(S.lib, "has_key", lambda: True)
     monkeypatch.setattr(S.proposal_engine, "load_proposal", lambda p: {"x": 1})
     monkeypatch.setattr(S.blueprint_engine, "load_blueprint", lambda p: design)
