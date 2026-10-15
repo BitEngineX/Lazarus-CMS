@@ -330,6 +330,48 @@ def validate(data: dict) -> dict:
 
 
 # ══════════════════════════════════════════════════════════════════════
+#  The light quick gate (FB)
+# ══════════════════════════════════════════════════════════════════════
+
+# The subset quick acts on: duplicates (a page or endpoint defined twice is a
+# design that lies about itself), reference resolution (a call to a method
+# that does not exist cannot be built), endpoint handlers (an API whose
+# handler is missing is the fastest way to a 500). The judgement-call checks
+# -- contract prose, data-model completeness, scope -- stay standard-only:
+# quick synthesizes those shapes rule-based instead of debating them.
+QUICK_GATE_CHECKS = ("duplicates", "references", "endpoint_handlers")
+
+
+def validate_quick(data: dict) -> dict:
+    """
+    The light gate a quick run is decided on. Same shape as `validate`,
+    one third of the checks, marked `"mode": "quick"`.
+
+    The full `validate` still runs afterwards for the recorded validation
+    block -- it is local and free, and the compiler reads it. What makes
+    this a *light* gate is what quick ACTS on: degrade and fill are driven
+    by these three checks only, never by the standard-only rules.
+    """
+    issues: list[dict] = []
+    _check_structure(data, issues)
+    _check_references(data, issues)
+    _check_api_and_flows(data, issues)
+
+    errors = [i for i in issues if i["severity"] != "warning"]
+    return {
+        "status": "ok" if not errors else "failed",
+        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "mode": "quick",
+        "checks": list(QUICK_GATE_CHECKS),
+        "issue_count": len(issues),
+        "error_count": len(errors),
+        "warning_count": len(issues) - len(errors),
+        "issues": issues,
+    }
+
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  Stage 10 - targeted repair
 # ══════════════════════════════════════════════════════════════════════
 
