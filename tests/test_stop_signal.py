@@ -321,7 +321,10 @@ def test_a_stop_reaches_a_fresh_proposal_and_starts_over_cleanly(
         config, registry, monkeypatch):
     """`build_proposal` saves nothing on a stop, so the honest landing is
     idle with a retry hint -- not a review gate for a document that was
-    never written."""
+    never written. Standard depth on purpose: the save-nothing contract is
+    that engine's, and the quick map (the default depth) always returns a
+    complete saved document -- it has no half-written state to unwind."""
+    config.data["build_depth"] = "standard"
     monkeypatch.setattr(S.lib, "has_key", lambda: True)
     seen = {}
     started, release = threading.Event(), threading.Event()
