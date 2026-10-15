@@ -26,7 +26,7 @@ from __future__ import annotations
 import os
 import re
 
-from .lib import AIError, ask_json, has_key
+from .lib import AIError, BudgetExceeded, ask_ai, ask_json, has_key
 
 # ── tuning ────────────────────────────────────────────────────────────
 
@@ -594,3 +594,77 @@ class IntakeSession:
         self.clarify_rounds += 1
         reply = (assessment or {}).get("reply") or canned(self.language, "partial")
         return self._result("ask", reply, kind="partial", readiness=readiness)
+
+
+# ═══════════════════ Fast Mode intake helpers (FA) ═══════════════════
+#
+# Quick mode cannot afford the intake conversation the standard pipeline
+# runs. These two helpers give the caller a zero-call admission gate and a
+# one-call summarizer, so a chat that already stands on its own goes
+# straight to build and a vague one gets one last pass -- capped by the
+# intake Budget meter, degrading to the raw text, never an exception.
+
+QUICK_MIN_CHARS = 40
+
+
+def quick_admission(text: str) -> dict:
+    """
+    The zero-call gate for quick mode: can a build start from this text?
+
+    Local rules only -- no model, no cost. `ready` is deliberately strict:
+    a quick build spends its whole budget on scaffolding, so a one-line
+    "make me a website" must come back with what is missing instead of
+    burning the run on guesses.
+    """
+    clean = (text or "").strip()
+    reasons: list[str] = []
+    if len(clean) < QUICK_MIN_CHARS:
+        reasons.append(
+            f"description too short ({len(clean)} chars, "
+            f"need {QUICK_MIN_CHARS}+)")
+    elif not is_substantive(clean):
+        reasons.append("message is not a project description")
+    return {
+        "ready": not reasons,
+        "reasons": reasons,
+        "language": detect_language(clean),
+        "chars": len(clean),
+    }
+
+
+def quick_summary(description: str, history: str = "", *,
+                  budget=None) -> str:
+    """
+    At most ONE call: merge a rough chat into a buildable description.
+
+    Quick mode spends nothing here when the description already stands on
+    its own -- that decision belongs to the caller via `quick_admission`.
+    The call is charged to the intake budget meter; a dead endpoint or an
+    exhausted cap degrades to the raw text with the meter marked degraded,
+    so the caller always has something to build on.
+    """
+    meter = budget.meter("intake") if budget is not None else None
+    try:
+        if meter is not None:
+            meter.charge()
+        prompt = f"""Merge this client chat into ONE buildable project description.
+
+Conversation so far:
+{history or "(this is their first message)"}
+
+Their newest message:
+\"\"\"{description}\"\"\"
+
+Reply with the description ONLY: what to build, for whom, and the must-have
+features. 3-6 decisive sentences, in the same language as the client."""
+        out = ask_ai(
+            prompt,
+            system="You compress client chats into crisp project "
+                   "descriptions without losing any commitment they made.",
+            max_tokens=700,
+        )
+        return out.strip() or description
+    except (AIError, BudgetExceeded) as exc:
+        if meter is not None:
+            meter.degrade(f"quick summary unavailable: {exc}")
+        return description

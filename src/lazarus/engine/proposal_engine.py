@@ -36,8 +36,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import paths
-from .lib import (AIError, PLACEHOLDERS, ask_json, atomic_write,
-                   contains)
+from .lib import (AIError, Budget, BudgetExceeded, PLACEHOLDERS, ask_json,
+                  atomic_write, contains)
 
 PROPOSAL_PATH = paths.artifact("proposal.json")
 BLANK_PATH = paths.template("proposal_blank.json")
@@ -399,7 +399,15 @@ Return ONLY this JSON object:
     )
     if not isinstance(raw, dict):
         raise AIError("brief was not a JSON object")
+    return _normalize_brief(raw, language)
 
+
+def _normalize_brief(raw: dict, language: str = "") -> dict:
+    """Apply the brief defaults and the language/profile invariants.
+
+    Shared by `build_brief` (standard) and `quick` (Fast Mode) so the two
+    entry points cannot drift apart on what counts as a valid brief.
+    """
     brief = {}
     for key, default in _BRIEF_KEYS.items():
         value = raw.get(key, default)
@@ -1011,6 +1019,190 @@ def build_proposal(description: str, data: dict | None = None,
         data["audit"] = audit_result
 
     run_gates(data)
+    if save:
+        save_proposal(data, path)
+    return data
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Fast Mode - the one-call proposal (FA)
+# ══════════════════════════════════════════════════════════════════════
+
+_QUICK_MAX_TOKENS = 8000
+
+
+def _quick_prompt(description: str, language: str) -> str:
+    inventory = "\n".join(
+        f'- "{item["id"]}" [{section}] {item["question"]}'
+        for section, items in blank_proposal()["project_proposal"].items()
+        for item in items
+    )
+    section_rules = " | ".join(_SECTION_GUIDANCE.values())
+    return f"""You are a senior software consultant producing a FAST project proposal.
+
+The client said, verbatim:
+\"\"\"{description}\"\"\"
+
+Produce the binding brief AND every proposal answer in ONE pass. Where the
+client was silent, make the most sensible professional choice and commit to
+it -- never ask a question, never write "unknown" or "depends".
+
+Rules:
+- "brief.content_language" is the HUMAN language the client wrote in; every
+  answer is written in that same language ({language or "detect it"}).
+- "brief.stack" names ONE concrete technology per slot.
+- Section rules: {section_rules}
+- Every answer must be 2-4 decisive sentences (60+ characters), telling the
+  same story as the brief: same scope, same stack, same audience.
+
+Return ONLY this JSON object:
+{{
+  "brief": {{
+    "project_name": "concrete product name",
+    "project_type": "blog | corporate site | e-commerce | saas | portfolio | marketplace | booking | education | other",
+    "one_liner": "one sentence describing the product",
+    "target_audience": "who uses it",
+    "content_language": "the client's language",
+    "ui_language": "language of the interface",
+    "ui_direction": "rtl or ltr",
+    "core_features": ["5-9 concrete features"],
+    "explicitly_out_of_scope": ["3-6 things deliberately excluded"],
+    "has_payments": true or false,
+    "has_user_accounts": true or false,
+    "has_admin_panel": true or false,
+    "is_multilingual": true or false,
+    "stack": {{"frontend": "one choice", "backend": "one choice", "database": "one choice", "hosting": "one choice"}},
+    "scale": {{"concurrent_users": "a number", "uptime": "a percentage"}},
+    "budget_band": "a concrete range",
+    "timeline": "a concrete duration",
+    "assumptions": ["what you assumed because the client did not say"]
+  }},
+  "answers": {{
+    "ov1": "the answer to question ov1",
+    "...": "and so on for every id listed below"
+  }}
+}}
+
+Questions to answer (id [section] question):
+{inventory}"""
+
+
+def _quick_fallback_brief(description: str, language: str) -> dict:
+    """
+    A rule-based brief when the model could not be reached at all.
+
+    Honest by construction: no answer is invented, the assumptions say where
+    the brief came from, and the stack still binds to the build profile so a
+    quick build can proceed from templates. The document carries
+    `quick_degraded: true` so every consumer sees what happened.
+    """
+    from .intake import detect_language  # local: script detection is free
+
+    detected = language or detect_language(description)
+    first_line = normalize_text(description.strip().split("\n")[0])
+    brief = dict(_BRIEF_KEYS)
+    brief.update({
+        "project_name": first_line[:60] or "Quick Site",
+        "one_liner": normalize_text(description)[:200],
+        "content_language": detected,
+        "ui_language": detected,
+        "ui_direction": "rtl" if detected in ("Persian", "Arabic") else "ltr",
+        "assumptions": [
+            "quick mode fallback: the brief was not model-built; answer the "
+            "flagged questions via the edit chat before relying on them",
+        ],
+    })
+    _bind_stack_to_profile(brief)
+    return brief
+
+
+def quick(description: str, *, data: dict | None = None,
+          progress=None, save: bool = True, path: str = PROPOSAL_PATH,
+          language: str = "", should_stop=None, budget: Budget | None = None) -> dict:
+    """
+    The Fast Mode proposal: the whole document in ONE model call.
+
+    Standard `build_proposal` spends 10-20 calls across five stages (brief,
+    parallel fill, gates, audit, repair). Quick replaces all of that with
+    one structured call plus the free local gates, and skips the model audit
+    and the repair rounds entirely. A parse/schema failure gets exactly one
+    corrective retry (`ask_json` attempts=2) -- content is never rewritten.
+    A dead endpoint or an exhausted budget degrades to a rule-based skeleton
+    flagged `quick_degraded`; quick never fails with a raw exception to the
+    user (spec §3.3). Every spend is metered on `budget`'s "proposal" meter
+    and the telemetry JSON is saved with the proposal.
+    """
+    def say(message: str):
+        if progress:
+            progress(message)
+
+    budget = budget or Budget.quick()
+    meter = budget.meter("proposal").start()
+
+    data = data or blank_proposal()
+    data["user_description"] = description
+    data["mode"] = "quick"
+
+    try:
+        meter.charge()  # one logical proposal call, schema retry included
+        raw = ask_json(
+            _quick_prompt(description, language),
+            "You are a decisive technical consultant. "
+            "Reply with one JSON object only.",
+            want="object", attempts=2, max_tokens=_QUICK_MAX_TOKENS,
+        )
+        brief_raw = raw.get("brief") if isinstance(raw, dict) else None
+        if not isinstance(brief_raw, dict):
+            # Schema-level corrective retry: exactly one, and only for a
+            # reply whose shape is wrong -- never a content rewrite.
+            meter.count_retry()
+            raw = ask_json(
+                _quick_prompt(description, language)
+                + "\n\nYour previous reply was missing the required "
+                '"brief" object. Return ONLY the JSON object with '
+                '"brief" and "answers".',
+                "You are a decisive technical consultant. "
+                "Reply with one JSON object only.",
+                want="object", attempts=1, max_tokens=_QUICK_MAX_TOKENS,
+            )
+            brief_raw = raw.get("brief") if isinstance(raw, dict) else None
+            if not isinstance(brief_raw, dict):
+                raise AIError(
+                    "quick proposal: 'brief' was not a JSON object")
+        answers = raw.get("answers") if isinstance(raw, dict) else None
+        brief = _normalize_brief(brief_raw, language)
+        answers = answers if isinstance(answers, dict) else {}
+    except (AIError, BudgetExceeded) as exc:
+        meter.degrade(f"one-call proposal unavailable: {exc}")
+        say("  [quick] model unavailable - writing the rule-based skeleton")
+        brief = _quick_fallback_brief(description, language)
+        answers = {}
+
+    data["project_brief"] = brief
+    data["detected_language"] = brief.get("content_language")
+
+    filled = 0
+    for _, item in iter_items(data):
+        answer = str(answers.get(item["id"]) or "").strip()
+        if answer:
+            item["answer"] = answer
+            filled += 1
+    missing = count_questions(data) - filled
+    say(f"  [quick] {filled} answers in one call, {missing} left for the edit chat")
+
+    # The local gates and the local cross-check are free and always run;
+    # the model audit pass does not (that is the point of quick).
+    run_gates(data)
+    data["audit"] = {
+        "status": "local_only_quick",
+        "contradictions": cross_check(data),
+    }
+
+    data["quick_mode"] = True
+    data["quick_degraded"] = meter.degraded
+
+    meter.stop()
+    budget.save()
     if save:
         save_proposal(data, path)
     return data

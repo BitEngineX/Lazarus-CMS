@@ -10,9 +10,11 @@ adding a second stack later is a new module here rather than a rewrite.
 from __future__ import annotations
 
 from . import flask_react_sqlite
+from . import quick as flask_react_sqlite_quick
 
 PROFILES = {
     flask_react_sqlite.NAME: flask_react_sqlite,
+    flask_react_sqlite_quick.NAME: flask_react_sqlite_quick,
 }
 
 DEFAULT = flask_react_sqlite.NAME
