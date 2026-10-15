@@ -197,6 +197,39 @@ _stats_lock = threading.Lock()
 _thread_local = threading.local()
 
 
+# ── retry liveness ────────────────────────────────────────────────────
+# A transport retry used to be silent: under a rate limit one ask_ai call
+# sits minutes between attempts with nothing on the job line, so a stage
+# that is patiently waiting reads as frozen -- the owner's report against
+# 5.13.2 was exactly that: "build · 0/26 · INIT_BACKEND ..." and no
+# movement, then a raw English 429 dump in the chat. ask_ai calls this
+# thread's listener before every retry sleep with what died, which try
+# comes next, how many there are and how long the wait is. The jobs layer
+# turns the facts into a Persian note on the running step; callers that
+# set no listener (CLI, tests) pay nothing.
+_retry_listener_local = threading.local()
+
+
+def set_retry_listener(fn) -> None:
+    """Register fn(kind, try_no, total, wait) for ask_ai retries on THIS thread."""
+    _retry_listener_local.listener = fn
+
+
+def clear_retry_listener() -> None:
+    """Drop this thread's listener. The worker's `finally` calls this."""
+    _retry_listener_local.listener = None
+
+
+def _notify_retry(kind: str, try_no: int, total: int, wait: float) -> None:
+    fn = getattr(_retry_listener_local, "listener", None)
+    if fn is None:
+        return
+    try:
+        fn(kind, int(try_no), int(total), float(wait))
+    except Exception:
+        pass  # a broken listener must never break the call it reports
+
+
 class AIError(RuntimeError):
     """Raised when the model could not be reached or produced nothing usable."""
 
@@ -269,13 +302,21 @@ def ask_ai(
     }
 
     last_error = "unknown error"
+    # What the previous attempt died of. The wait after a 429 IS the
+    # backoff -- the limit told us (or our formula told us) how long -- so
+    # sleeping the generic curve on top of it doubled every rate-limited
+    # gap for no reason.
+    last_kind = "retry"
 
     for attempt in range(retries + 1):
         if attempt:
             _bump("retries")
-            # Exponential backoff with jitter so parallel workers do not
-            # all wake up at the same moment.
-            time.sleep(min(2 ** attempt, 20) + random.uniform(0, 0.75))
+            if last_kind != "rate_limit":
+                # Exponential backoff with jitter so parallel workers do
+                # not all wake up at the same moment.
+                wait = min(2 ** attempt, 20) + random.uniform(0, 0.75)
+                _notify_retry(last_kind, attempt + 1, retries + 1, wait)
+                time.sleep(wait)
 
         payload["max_tokens"] = token_budget
 
@@ -286,9 +327,11 @@ def ask_ai(
             )
         except requests.exceptions.Timeout:
             last_error = "request timed out"
+            last_kind = "timeout"
             continue
         except requests.exceptions.RequestException as exc:
             last_error = f"network error: {exc}"
+            last_kind = "network"
             continue
 
         if response.status_code in (429, 500, 502, 503, 504):
@@ -299,13 +342,20 @@ def ask_ai(
                 # long to wait. Honour that, and give a plain 429 a longer
                 # backoff than a 5xx so a short limit window is ridden out
                 # instead of burning every attempt inside it.
+                last_kind = "rate_limit"
                 retry_after = response.headers.get("Retry-After")
                 if retry_after and retry_after.isdigit():
                     wait = min(int(retry_after), 60)
                 else:
                     wait = min(2 ** attempt * 5 + 2, 60)
-                time.sleep(wait)
+                if attempt < retries:
+                    # The last attempt has nothing after it to wait for;
+                    # sleeping there was a dead minute before the raise.
+                    _notify_retry("rate_limit", attempt + 2, retries + 1,
+                                  wait)
+                    time.sleep(wait)
                 continue
+            last_kind = "server"
             continue
         if response.status_code != 200:
             # 4xx other than rate limiting will not fix themselves.
@@ -349,6 +399,7 @@ def ask_ai(
                 last_error = f"empty content (grew budget to {token_budget})"
             else:
                 last_error = "empty content"
+            last_kind = "empty"
             continue
 
         return content

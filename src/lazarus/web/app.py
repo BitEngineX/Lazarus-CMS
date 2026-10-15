@@ -352,6 +352,12 @@ def _friendly_error(exc) -> str:
     if isinstance(exc, BaseException):
         from ..engine.lib import AIError
         if isinstance(exc, AIError):
+            text = str(exc)
+            if "429" in text or "rate limit" in text.lower() \
+                    or "rate_limit" in text.lower():
+                return ("محدودیت نرخ سرویس هوش مصنوعی (HTTP 429): سهمیه یا "
+                        "تعداد درخواست‌ها پر شده. چند دقیقه صبر کنید و "
+                        "دوباره تلاش کنید.")
             return ("سرویس هوش مصنوعی در دسترس نیست یا پاسخ قابل‌استفاده "
                     "نداد؛ تنظیمات API و اتصال را بررسی کنید.")
         # Two known classes outside the AIError family (neither subclasses
@@ -372,9 +378,20 @@ def _friendly_error(exc) -> str:
         return "خطای غیرمنتظره‌ای رخ داد؛ جزئیات در لاگ سرور ثبت شد."
     # A finished job already carries a plain string -- jobs.py keeps the
     # traceback in the job log and hands the message on. Keep it whole but
-    # bounded: a message is a sentence, not a log dump.
+    # bounded: a message is a sentence, not a log dump. The one exception
+    # is the rate limit: the raw text is an English sentence with the
+    # provider's JSON in it, while what the user needs is the clock --
+    # wait, then say "ادامه" again.
     text = " ".join(str(exc).split())
+    lowered = text.lower()
+    if "http 429" in lowered or "rate limit" in lowered \
+            or "rate_limit" in lowered:
+        return ("محدودیت نرخ سرویس هوش مصنوعی (HTTP 429): سهمیه یا تعداد "
+                "درخواست‌ها پر شده. چند دقیقه صبر کنید و دوباره «ادامه» "
+                "بگویید.")
     return text if len(text) <= 200 else text[:197] + "..."
+
+
 def _key_destination_error(config, api_url):
     """
     Why the API key must not travel to `api_url`, or None when it may.
