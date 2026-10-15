@@ -576,3 +576,263 @@ def utf8_console() -> None:
             _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
         except (AttributeError, OSError):
             pass
+
+
+# ═══════════════════════ Budget and stage telemetry (FA) ═══════════════
+#
+# Fast Mode's promise is a first version in under ~2000 seconds. That is
+# only keepable if every stage spends against a hard, visible limit instead
+# of "however long the model feels like". A Budget owns the whole run: each
+# stage gets a StageMeter with a call cap and a time cap, and the run as a
+# whole gets a watchdog. When a cap is hit the caller is told through
+# BudgetExceeded -- raised BEFORE the spend, never after -- so the stage can
+# take its rule-based fallback path. Quick mode never dies with a raw
+# exception to the user; it degrades (spec §3.3).
+
+
+class BudgetExceeded(RuntimeError):
+    """A stage tried to spend past its call or time cap."""
+
+
+# Per-stage caps for quick mode: (max_calls, max_seconds). Mirrors the
+# budget table in docs/fast-mode-spec.md §2. Standard mode carries no caps.
+QUICK_STAGE_LIMITS: dict[str, tuple[int, float]] = {
+    "intake":        (1,   60),
+    "proposal":      (1,  180),
+    "blueprint":     (3,  420),
+    "compile":       (0,   90),
+    "assemble":      (0,   60),
+    "build":         (8,  720),
+    "runtime_agent": (4,  240),
+    "edit":          (2,  120),
+}
+QUICK_TOTAL_SECONDS = 2000.0
+
+
+class StageMeter:
+    """
+    One stage's spend, counted against its Budget's caps.
+
+    Thread-safe: every mutation goes through the owning Budget's lock, so
+    parallel section workers can charge the same meter. `charge()` must be
+    called BEFORE each AI call -- it refuses the spend when the cap is
+    already used up, which is what keeps a quick run honest.
+    """
+
+    def __init__(self, budget: "Budget", stage: str,
+                 max_calls: int | None, max_seconds: float | None):
+        self.budget = budget
+        self.stage = stage
+        self.max_calls = max_calls
+        self.max_seconds = max_seconds
+        self.calls = 0
+        self.retries = 0
+        self.seconds = 0.0
+        self.degraded = False
+        self.degrade_reasons: list[str] = []
+        self._started_at: float | None = None
+
+    # ── spending ─────────────────────────────────────────────────────
+    def charge(self, n: int = 1) -> None:
+        """Reserve `n` calls. Raises BudgetExceeded past the cap."""
+        with self.budget._lock:
+            if self.max_calls is not None and self.calls + n > self.max_calls:
+                self._degrade_locked(
+                    f"call cap {self.max_calls} reached in {self.stage}")
+                raise BudgetExceeded(
+                    f"stage '{self.stage}' exceeded its call cap "
+                    f"({self.max_calls})")
+            self.calls += n
+
+    def count_retry(self, n: int = 1) -> None:
+        """Record a retry that did happen (already inside the cap check)."""
+        with self.budget._lock:
+            self.retries += n
+
+    def beat(self) -> None:
+        """Poll the time cap between steps. Raises BudgetExceeded when over."""
+        if self.max_seconds is None:
+            return
+        with self.budget._lock:
+            elapsed = self._elapsed_locked()
+            if elapsed > self.max_seconds:
+                self._degrade_locked(
+                    f"time cap {self.max_seconds:.0f}s reached in {self.stage}")
+                raise BudgetExceeded(
+                    f"stage '{self.stage}' exceeded its time cap "
+                    f"({self.max_seconds:.0f}s)")
+
+    # ── lifecycle ────────────────────────────────────────────────────
+    def start(self) -> "StageMeter":
+        with self.budget._lock:
+            self._started_at = time.monotonic()
+        return self
+
+    def stop(self) -> None:
+        """Freeze the accumulated seconds at the current elapsed time."""
+        with self.budget._lock:
+            if self._started_at is not None:
+                self.seconds += self._elapsed_locked()
+                self._started_at = None
+
+    def degrade(self, reason: str) -> None:
+        """Record a fallback without raising -- the honest-marking path."""
+        with self.budget._lock:
+            self._degrade_locked(reason)
+
+    def _degrade_locked(self, reason: str) -> None:
+        self.degraded = True
+        if reason not in self.degrade_reasons:
+            self.degrade_reasons.append(reason)
+
+    def _elapsed_locked(self) -> float:
+        if self._started_at is None:
+            return self.seconds
+        return self.seconds + (time.monotonic() - self._started_at)
+
+    def snapshot(self) -> dict:
+        with self.budget._lock:
+            return {
+                "stage": self.stage,
+                "calls": self.calls,
+                "retries": self.retries,
+                "seconds": round(self._elapsed_locked(), 3),
+                "max_calls": self.max_calls,
+                "max_seconds": self.max_seconds,
+                "degraded": self.degraded,
+                "degrade_reasons": list(self.degrade_reasons),
+            }
+
+
+class Budget:
+    """
+    The spending plan for one build run.
+
+    `Budget.quick()` carries the hard caps from the Fast Mode spec plus a
+    watchdog over the whole run; `Budget.standard()` carries none and behaves
+    exactly like today's pipeline. Meters are created on demand, so a runner
+    can simply say `budget.meter("build")` at the top of its stage.
+    """
+
+    def __init__(self, mode: str,
+                 stage_limits: dict[str, tuple[int | None, float | None]],
+                 total_seconds: float | None = None):
+        self.mode = mode
+        self.stage_limits = dict(stage_limits)
+        self.total_seconds = total_seconds
+        self.total_exceeded = False
+        # RLock, not Lock: the reporting path nests (Budget.snapshot() holds
+        # the lock and each StageMeter.snapshot() re-acquires it on the same
+        # thread). A plain Lock deadlocks there.
+        self._lock = threading.RLock()
+        self._meters: dict[str, StageMeter] = {}
+        self._t0 = time.monotonic()
+        self._watchdog: threading.Timer | None = None
+        self.on_total_exceeded = None  # optional callback(seconds_elapsed)
+
+    # ── constructors ─────────────────────────────────────────────────
+    @classmethod
+    def quick(cls, total_seconds: float | None = None) -> "Budget":
+        """The Fast Mode budget. Pass total_seconds to shrink it in tests."""
+        return cls("quick", dict(QUICK_STAGE_LIMITS),
+                   QUICK_TOTAL_SECONDS if total_seconds is None
+                   else total_seconds)
+
+    @classmethod
+    def standard(cls) -> "Budget":
+        """No caps -- telemetry only. The current pipeline, observed."""
+        return cls("standard", {}, None)
+
+    # ── meters ───────────────────────────────────────────────────────
+    def meter(self, stage: str) -> StageMeter:
+        """The stage's meter, created on first ask."""
+        with self._lock:
+            if stage not in self._meters:
+                cap_calls, cap_seconds = self.stage_limits.get(stage,
+                                                               (None, None))
+                self._meters[stage] = StageMeter(self, stage,
+                                                 cap_calls, cap_seconds)
+            return self._meters[stage]
+
+    # ── the run-wide watchdog ────────────────────────────────────────
+    def elapsed(self) -> float:
+        with self._lock:
+            return time.monotonic() - self._t0
+
+    def seconds_left(self) -> float | None:
+        if self.total_seconds is None:
+            return None
+        return max(0.0, self.total_seconds - self.elapsed())
+
+    def total_over(self) -> bool:
+        """Poll between steps. Fires the degrade path the first time it flips."""
+        if self.total_seconds is None or self.total_exceeded:
+            return self.total_exceeded
+        if self.elapsed() > self.total_seconds:
+            self._fire_total()
+        return self.total_exceeded
+
+    def watchdog_start(self, callback=None) -> None:
+        """
+        Arm a daemon timer for the total cap. When it fires, every open
+        meter is marked degraded and `callback(elapsed)` runs -- the UI's
+        cue to announce the degrade, never a raw exception to the user.
+        """
+        if self.total_seconds is None:
+            return
+        self.on_total_exceeded = callback or self.on_total_exceeded
+        if self._watchdog is not None:
+            self._watchdog.cancel()
+        self._watchdog = threading.Timer(self.total_seconds, self._fire_total)
+        self._watchdog.daemon = True
+        self._watchdog.start()
+
+    def watchdog_stop(self) -> None:
+        if self._watchdog is not None:
+            self._watchdog.cancel()
+            self._watchdog = None
+
+    def _fire_total(self) -> None:
+        with self._lock:
+            if self.total_exceeded:
+                return
+            self.total_exceeded = True
+            elapsed = time.monotonic() - self._t0
+            for m in self._meters.values():
+                m._degrade_locked(
+                    f"run total cap {self.total_seconds:.0f}s reached")
+        callback = self.on_total_exceeded
+        if callback is not None:
+            try:
+                callback(elapsed)
+            except Exception:
+                pass  # the watchdog must never be the crash
+
+    def degrade_all(self, reason: str) -> None:
+        with self._lock:
+            for m in self._meters.values():
+                m._degrade_locked(reason)
+
+    # ── reporting ────────────────────────────────────────────────────
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "mode": self.mode,
+                "elapsed_seconds": round(time.monotonic() - self._t0, 3),
+                "total_seconds": self.total_seconds,
+                "total_exceeded": self.total_exceeded,
+                "stages": {name: m.snapshot()
+                           for name, m in self._meters.items()},
+            }
+
+    def save(self, path: str | None = None) -> str:
+        """
+        Write the run's telemetry JSON into the project workspace
+        (default `budget_telemetry.json`). Returns the path written.
+        """
+        if path is None:
+            from . import paths  # local import: lib stays dependency-light
+            path = paths.artifact("budget_telemetry.json")
+        atomic_write(path, json.dumps(self.snapshot(), indent=2,
+                                      ensure_ascii=False))
+        return path
