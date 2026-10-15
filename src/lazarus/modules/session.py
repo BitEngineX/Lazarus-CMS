@@ -733,14 +733,24 @@ class Session:
                 self._settle(BLUEPRINT_REVIEW)
                 key = ("blueprint_quick_degraded" if quick.get("degraded")
                        else "blueprint_quick")
+                # The engine records the degrade ledger in English; pasted
+                # into the Persian sentence around it, the reply spoke two
+                # languages at once ("چون seconds budget of 420s ran out...")
+                # and carried the provider's raw JSON dump. Known patterns
+                # translate; unknown ones travel as-is.
+                fa = _family(self.language) == "Persian"
+                reasons_raw = quick.get("degraded_reasons") or []
+                reasons = "؛ ".join(
+                    _quick_reason_fa(r) if fa else str(r) for r in reasons_raw)
                 return self._say(self._text(
                     key,
                     pages=quick.get("pages", 0),
                     entities=quick.get("entities", 0),
                     calls=quick.get("calls", 0),
                     seconds=quick.get("seconds", 0),
-                    reasons="؛ ".join(quick.get("degraded_reasons") or [])
-                            or "the model was unreachable"))
+                    reasons=reasons
+                    or ("مدل پاسخ قابل‌استفاده نداد" if fa
+                        else "the model was unreachable")))
 
             if job.stopping:
                 # The engine returned at a safe boundary -- between stages,
@@ -1068,6 +1078,71 @@ class Session:
 # module...". It was written as a command-line tool, so that is all it says:
 # there is no callback that reports a step count.
 _STAGE_LINE = re.compile(r"\[(\d+)\s*/\s*(\d+)\]\s*(.*)")
+
+
+def _short_call_error(err: str) -> str:
+    """
+    One bounded Persian clause for a failed model call, for chat bubbles.
+
+    The raw AIError text carries the provider's JSON dump ("HTTP 429:
+    {\"error\": ...}") -- fine in a log, noise inside a sentence. The rate
+    limit gets its name; another HTTP status keeps its number; a timeout is
+    named; anything else is truncated rather than guessed at.
+    """
+    text = " ".join(str(err).split())
+    lowered = text.lower()
+    if "429" in text or "rate limit" in lowered or "rate_limit" in lowered:
+        return "محدودیت نرخ API (429)"
+    if "timed out" in lowered:
+        return "پایان مهلت پاسخ"
+    found = re.search(r"HTTP (\d{3})", text)
+    if found:
+        return f"خطای HTTP {found.group(1)}"
+    return text[:80] + ("…" if len(text) > 80 else "")
+
+
+def _quick_reason_fa(reason: str) -> str:
+    """
+    The quick blueprint's degrade ledger, in the user's language.
+
+    The engine records the reasons in English ("seconds budget of 420s ran
+    out - filled from the templates"); the owner's chat showed the seam
+    where those met the Persian sentence around them. Patterns translate;
+    an unknown reason travels as-is instead of being mangled.
+    """
+    text = " ".join(str(reason).split())
+    if text.startswith("stopped by request mid-map"):
+        return "وسط نقشه به درخواست شما متوقف شد — از قالب‌های پیش‌فرض تکمیل شد"
+    if text.startswith("stopped by request"):
+        return "به درخواست شما متوقف شد — از قالب‌های پیش‌فرض تکمیل شد"
+    found = re.match(r"seconds budget of (\d+)s", text)
+    if found:
+        return (f"بودجهٔ {int(found.group(1))} ثانیه‌ای تمام شد — از قالب‌های "
+                "پیش‌فرض تکمیل شد")
+    found = re.match(r"call budget of (\d+)", text)
+    if found:
+        return (f"سهمیهٔ {int(found.group(1))} فراخوانی تمام شد — از قالب‌های "
+                "پیش‌فرض تکمیل شد")
+    if text.startswith("the API is rate limiting"):
+        return "سرویس مدل محدودیت نرخ گرفت — از قالب‌های پیش‌فرض تکمیل شد"
+    found = re.match(r"no usable map after (\d+) call\(s\): (.*)", text)
+    if found:
+        return (f"پس از {found.group(1)} فراخوانی نقشهٔ قابل‌استفاده نیامد: "
+                f"{_short_call_error(found.group(2))}")
+    found = re.match(r"quick gate failed with (\d+)", text)
+    if found:
+        return (f"دروازهٔ سریع با {found.group(1)} خطا شکست خورد — این طرح "
+                "به اجرای استاندارد نیاز دارد")
+    found = re.match(r"validation reports (\d+)", text)
+    if found:
+        return (f"اعتبارسنجی {found.group(1)} خطا گزارش کرد — نقشه ناقص "
+                "تکمیل شد")
+    found = re.match(r"(\d+) page\(s\) dropped - the quick cap is (\d+)",
+                     text)
+    if found:
+        return (f"{found.group(1)} صفحه بیش از سقف بود و کنار گذاشته شد — "
+                f"سقف حالت سریع {found.group(2)} صفحه است")
+    return text
 
 
 # The engines announce stages in English ("[6/10] mapping entities onto

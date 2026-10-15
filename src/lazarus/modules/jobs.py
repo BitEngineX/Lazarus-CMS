@@ -29,6 +29,8 @@ import time
 import traceback
 import uuid
 
+from ..engine import lib
+
 # Enough log to show what happened, bounded so a long build cannot grow without
 # limit in a process that stays up for weeks.
 _LOG_LIMIT = 500
@@ -60,6 +62,11 @@ class Job:
         self.started = time.time()
         self.finished = 0.0
         self._log: list[str] = []
+        # Liveness during a long transport retry (rate limit, slow endpoint):
+        # the note rides on `now` without touching the counters, and the
+        # next step clears it. Without it a stage waiting out HTTP 429
+        # backoffs reads as frozen -- the owner's report on 5.13.2.
+        self._note = ""
         self._lock = threading.Lock()
         self._stop = threading.Event()
         # Set by `at()`. A job that numbers its own steps has already counted
@@ -79,6 +86,7 @@ class Job:
             if self.now:
                 self.done += 1
             self.now = now
+            self._note = ""
 
     def at(self, index: int, now: str) -> None:
         """
@@ -98,12 +106,26 @@ class Job:
             self._numbered = True
             self.done = max(self.done, max(0, int(index)))
             self.now = now
+            self._note = ""
 
     def log(self, line: str) -> None:
         with self._lock:
             self._log.append(str(line))
             if len(self._log) > _LOG_LIMIT:
                 del self._log[:-_LOG_LIMIT]
+
+    def retry_note(self, message: str) -> None:
+        """
+        Liveness while a model call waits out a transport retry.
+
+        A rate-limited endpoint can hold one call for minutes between its
+        attempts; with nothing on the line the stage reads as frozen. The
+        note composes into the snapshot's `now` -- the bar keeps its step
+        label and counter and gains a waiting marker -- and the next
+        step()/at() clears it. It never moves `done`.
+        """
+        with self._lock:
+            self._note = str(message)
 
     @property
     def stopping(self) -> bool:
@@ -115,6 +137,9 @@ class Job:
     def snapshot(self) -> dict:
         """A plain dict for JSON. Never leaks the lock or the event."""
         with self._lock:
+            now = self.now
+            if self._note:
+                now = f"{now} · {self._note}" if now else self._note
             return {
                 "id": self.id,
                 "kind": self.kind,
@@ -122,7 +147,7 @@ class Job:
                 "state": self.state,
                 "done": self.done,
                 "total": self.total,
-                "now": self.now,
+                "now": now,
                 "error": self.error,
                 "log": list(self._log),
                 "elapsed": round((self.finished or time.time()) - self.started, 1),
@@ -160,6 +185,33 @@ class Registry:
         self._jobs: dict[str, Job] = {}
         self._order: list[str] = []
         self._active: Job | None = None
+
+    # ── retry liveness ────────────────────────────────────────────────
+
+    @staticmethod
+    def _retry_listener(job: Job):
+        """
+        ask_ai's retry facts, spoken on the job's step line.
+
+        The engine reports (kind, which try, of how many, wait seconds);
+        the line speaks the user's language. Thread-local registration is
+        what scopes it: the worker thread gets the note, every other
+        thread's ask_ai stays untouched.
+        """
+        kinds = {
+            "rate_limit": "محدودیت نرخ API",
+            "server": "خطای سرور ارائه‌دهنده",
+            "timeout": "پاسخ دیرهنگام",
+            "network": "خطای شبکه",
+            "empty": "پاسخ خالی مدل",
+            "retry": "تلاش مجدد",
+        }
+
+        def on_retry(kind: str, try_no: int, total: int, wait: float) -> None:
+            label = kinds.get(kind, kind)
+            job.retry_note(f"⏳ {label} — تلاش {try_no} از {total}"
+                           f" · صبر {max(1, round(wait))} ثانیه")
+        return on_retry
 
     # ===== queries =====
 
@@ -220,6 +272,7 @@ class Registry:
 
     @staticmethod
     def _run(job: Job, work) -> None:
+        lib.set_retry_listener(Registry._retry_listener(job))
         try:
             job.result = work(job)
         except Exception as exc:  # noqa: BLE001 -- a dead thread must report why
@@ -230,6 +283,10 @@ class Registry:
             job.log("TRACEBACK\n" + traceback.format_exc())
             job._finish(FAILED, str(exc) or exc.__class__.__name__)
             return
+        finally:
+            # The thread is leaving; it must not carry this job's listener
+            # into whatever runs on it next.
+            lib.clear_retry_listener()
         job._finish(STOPPED if job.stopping else DONE)
 
     def _prune(self) -> None:
