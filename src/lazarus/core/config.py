@@ -26,6 +26,7 @@ _SALT_BYTES = 16
 #   build     = spec row 4 (compile+assemble+execute, all local) ->  90s
 #   install   = spec rows 5+6 (build+publish without venv/npm,   -> 960s
 #               plus the capped runtime agent: 720 + 240)
+#   edit      = spec row 7 (the chat edit loop: <=2 calls)       -> 120s
 #   compile   = kept for the stage node that has no job of its own
 # "intake" (60s) is interactive chat, not a job, so the bar never runs it.
 FAST_MODE_DEFAULTS = {
@@ -36,6 +37,7 @@ FAST_MODE_DEFAULTS = {
         "compile": 90,
         "build": 90,
         "install": 960,
+        "edit": 120,
     },
     "total_seconds": 2000,
     "max_calls": 17,
