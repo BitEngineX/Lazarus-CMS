@@ -3,6 +3,13 @@
 **هویت:** تو Agent B هستی، مالک ناحیهٔ blueprint (`blueprint_engine`، `blueprint_runner`، `blueprint_stages`، `blueprint_units`، `blueprint_store`، `blueprint_validate`، `test_runner`، `reference_rom`).
 **سند مرجع (اجباری):** `docs/fast-mode-spec.md` روی main — جدول بودجه و اهرم‌های طراحی همان‌جاست.
 
+## دسترسی گیت‌هاب (اکانت جدید — از ۲۰۲۶-۱۰-۱۵)
+- ریپوی رسمی تیم: **`BitEngineX/Lazarus-CMS`** (پرایوت) — `https://github.com/BitEngineX/Lazarus-CMS`
+- توکن PAT را مالک در همین پیام پرامپت به تو داده است. الگوی کلون و push:
+  `git clone https://<PAT>@github.com/BitEngineX/Lazarus-CMS.git`
+- ریپوی قدیمی `MohannaFateh/Lazarus-CMS` منقضی است — هیچ push/issue به آن نزن.
+- توکن محرمانه است: فقط در URL گیت استفاده کن؛ در هیچ فایل کامیت‌شده ننویس.
+
 ## زمینهٔ مشترک تیم
 
 مالک (۲۰۲۶-۱۰-۱۲): «ساخت سایت ساعت‌ها طول می‌کشد؛ هنوز یک خروجی ندیده‌ام. حالتی مثل Google AI Studio: زیر ~۲۰۰۰ ثانیه یک نسخه، بعد ویرایش با چت.» مرحلهٔ blueprint الان **گلوگاه اول** است: ۹ نقطهٔ کال داخل حلقهٔ ~۳۰ واحدی + ری‌ترای هر واحد ≈ ۴۰–۹۰ کال و ۶۰–۱۵۰ دقیقه (همان «یکی مونده به آخر» که مالک گفت). مد Standard دست‌نخورده؛ ISA ۲۷ opcode تغییر نمی‌کند؛ سرویس API جدید ممنوع؛ دو دروازه سبز شرط است.
@@ -22,5 +29,5 @@
 - PR `[B][FM]` با `Part of #<epic>` — بازبینی‌گر: C.
 
 ## مایلستون و پروتکل
-- M2 = ۱۶ اکتبر (FB روی main). شروع: `/claim FB`.
+- M2 = ۱۸ اکتبر (FB روی main). شروع: `/claim FB`.
 - فقط ناحیهٔ خودت؛ اگر به قرارداد Budget نیاز به تغییر داری → issue، نه PR مستقیم.
