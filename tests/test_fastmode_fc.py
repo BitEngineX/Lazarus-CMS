@@ -523,6 +523,27 @@ def test_edit_of_an_unusable_reply_answers_honestly(live_site):
     assert stub.calls <= live_edit.MAX_CALLS
     assert Editor(str(project.src)).read("frontend/dist/index.html") == before
 
+def test_quick_ceilings_are_the_spec_numbers():
+    """
+    Every ceiling here is a number the owner's spec fixes, not a tunable.
+
+    docs/fast-mode-spec.md §2: build ≤8 calls / 720s with ≤2 repair rounds,
+    runtime agent ≤4 calls / 2 rounds, edit ≤2 calls / 120s, and the template
+    pack is exactly ten. A PR that moves one of these is changing the spec
+    and must say so on the epic -- the pin makes that impossible to do
+    quietly.
+    """
+    assert toolchain.QUICK_MAX_CALLS == 8
+    assert toolchain.QUICK_MAX_SECONDS == 720
+    assert toolchain.QUICK_REPAIR_ROUNDS == 2
+    assert toolchain.QUICK_AGENT_MAX_CALLS == 4
+    assert toolchain.QUICK_AGENT_ROUNDS == 2
+    assert live_edit.MAX_CALLS == 2
+    assert live_edit.MAX_SECONDS == 120
+    assert live_edit.MAX_FILES == 2
+    assert len(quickbuild.TEMPLATES) == 10
+
+
 def test_candidate_files_cap_at_two_matches():
     """The per-message file cap: at most two candidates, whatever matches."""
     from lazarus.modules.live_edit import _candidate_files
