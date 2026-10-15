@@ -60,6 +60,27 @@ PUBLISH_MANIFEST = ".lazarus-publish.json"
 # bounded so an npm stack trace cannot fill the log.
 _OUTPUT_TAIL = 4000
 
+# ══════════════════════════════════════════════════════════════════════
+#  Fast Mode: the quick path's ceilings (docs/fast-mode-spec.md §2)
+# ══════════════════════════════════════════════════════════════════════
+
+# The build stage in quick mode: the whole stage -- repair rounds, audits,
+# everything -- spends at most these calls and these seconds. Whichever runs
+# out first flips the stage to its rule-based fallback instead of failing.
+QUICK_MAX_CALLS = 8
+QUICK_MAX_SECONDS = 720.0
+
+# Repair in quick mode: two rounds, total, across every step it is handed.
+# A failure that survives two real attempts is reported to the UI, never
+# allowed to block the publish that follows.
+QUICK_REPAIR_ROUNDS = 2
+
+# The runtime agent (the owner's `modules/runtime_agent.py`, merged by T0) in
+# quick mode: two rounds, ≤4 calls, 240 seconds -- spec §2 row 6.
+QUICK_AGENT_ROUNDS = 2
+QUICK_AGENT_MAX_CALLS = 4
+QUICK_AGENT_MAX_SECONDS = 240.0
+
 
 class Step:
     """One command's outcome, kept so the caller can report rather than guess."""
@@ -206,6 +227,260 @@ def build_frontend(src: Path, *, job=None) -> Step:
 
 
 # ══════════════════════════════════════════════════════════════════════
+#  Fast Mode: the quick path (no venv, no npm, SSR pages)
+# ══════════════════════════════════════════════════════════════════════
+
+def _program_source(project) -> dict:
+    """The program's `source` block -- where the compiler recorded the depth."""
+    from . import projects  # local: projects imports nothing from here
+    program = projects.read_json(project.program_path, default={}) or {}
+    return program.get("source") or {}
+
+
+def _is_quick_build(project) -> bool:
+    """
+    True when this project's build should take the quick path.
+
+    Two independent signals, either of which is decisive:
+
+    * the compiler recorded ``depth: "quick"`` in the program (the settings
+      page's default; a quick program writes no ``frontend/`` files at all);
+    * Agent A's quick profile (task FA) carries a ``no_venv`` flag -- the
+      contract `prompts/agent-A-fastmode.md` names -- once that module is on
+      main.
+
+    The flag is only honoured when the tree really has no frontend to build:
+    a no-venv run against a React tree would publish nothing. The disk is the
+    judge, not the flag.
+    """
+    if _program_source(project).get("depth") == "quick":
+        return True
+    try:  # Agent A's FA profile, the moment it is on main
+        from ..engine.profiles import quick as quick_profile
+    except ImportError:
+        return False
+    if not (getattr(quick_profile, "NO_VENV", False)
+            or getattr(quick_profile, "no_venv", False)):
+        return False
+    src = Path(project.src)
+    return not (src / "frontend" / "package.json").is_file()
+
+
+def _quick_converge(name: str, check, fixer, *, rounds_left: int, budget,
+                    job=None) -> tuple[Step, int, dict]:
+    """
+    The quick path's repair loop: progress-driven, hard-capped at two rounds.
+
+    Same contract as the standard `converge` -- keep going while each pass
+    still rewrites a file and budget lasts -- but the round count is the
+    quick path's own, spent across every step that is handed here, and every
+    call the fixer makes goes through the stage budget's wrapped `ask`, which
+    refuses outright once the stage's 8 calls are spent.
+    """
+    step = check()
+    outcome: dict = {}
+    if step.ok or fixer is None or rounds_left <= 0:
+        return step, rounds_left, outcome
+    if job is not None:
+        job.step(f"{name} failed -- repairing (quick cap: {rounds_left})")
+    while rounds_left > 0 and fixer.calls_left > 0 and not budget.expired:
+        before = len(fixer.fixed)
+        outcome = fixer.run(check, rounds=rounds_left)
+        step = outcome.get("step") or step
+        used = outcome.get("rounds") or 0
+        budget.retry(used)
+        rounds_left -= max(1, used)
+        if outcome.get("ok") or len(fixer.fixed) == before:
+            break
+    return step, rounds_left, outcome
+
+
+def _run_runtime_agent_quick(project, *, ask, job) -> Step:
+    """
+    The owner's runtime agent, under the quick cap: 2 rounds, ≤4 calls, 240s.
+
+    The module arrives with T0 (Agent A merges the owner's code). Until then
+    the quick build runs without it and says so -- the definition of "done"
+    in quick is smoke green, and the agent is the bonus pass that proves
+    every route answers. Its calls go through a wrapped `ask` that refuses
+    after the fourth, and `max_rounds` is passed only when the entry point
+    accepts it. Whatever happens inside, the quick build is never blocked:
+    the outcome is a recorded step, not an exception.
+    """
+    import inspect
+
+    from . import budget as budget_module
+
+    try:
+        from . import runtime_agent
+    except ImportError:
+        return Step("runtime_agent", True,
+                    "module not on main yet (T0 pending); skipped")
+
+    stage = budget_module.StageBudget("runtime_agent", QUICK_AGENT_MAX_CALLS,
+                                      QUICK_AGENT_MAX_SECONDS)
+    capped_ask = stage.wrap_ask(ask) if ask is not None else None
+    entry = next((getattr(runtime_agent, n) for n in
+                  ("run", "verify_and_fix", "ensure_site", "main")
+                  if callable(getattr(runtime_agent, n, None))), None)
+    if entry is None:
+        return Step("runtime_agent", True,
+                    "no callable entry point found; skipped")
+    kwargs: dict = {}
+    try:
+        params = inspect.signature(entry).parameters
+        for name, value in (("max_rounds", QUICK_AGENT_ROUNDS),
+                            ("rounds", QUICK_AGENT_ROUNDS),
+                            ("ask", capped_ask), ("job", job),
+                            ("project", project),
+                            ("src", Path(project.src))):
+            if name in params:
+                kwargs[name] = value
+    except (TypeError, ValueError):
+        pass
+    if job is not None:
+        job.step("running the runtime agent (capped: 2 rounds, 4 calls)")
+    try:
+        entry(**kwargs)
+    except Exception as exc:  # noqa: BLE001 -- a capped agent must not block
+        stage.degrade(f"runtime agent reported: {exc}")
+        return Step("runtime_agent", True,
+                    f"finished under the cap with a report: {exc}")
+    return Step("runtime_agent", True, "completed under the quick cap")
+
+
+def _build_quick(project, output_dir, *, job=None, ask=None,
+                 repair: bool = True) -> dict:
+    """
+    The whole quick build: SSR pages, capped repair, publish, serve, smoke.
+
+    Order is chosen by what must survive what. The pages are rendered first
+    (rule-based, no calls, essentially cannot fail); the backend is then
+    imported and repaired under the two-round cap; and the publish that
+    follows happens whichever way the import went. A backend that still does
+    not import does not block anything: the static pages are published and
+    the result comes back ``degraded`` with the reason -- quick has no
+    "complete failure", per spec §3.3.
+
+    The stage budget (≤8 calls / 720s) wraps every model call the repair
+    pass and the audits make. Telemetry for every sub-step rides out in the
+    result, in the spec's `{stage, calls, retries, seconds, degraded}` shape.
+    """
+    from ..engine.editor import Editor  # local: the storage layer
+    from . import projects, quickbuild, runtime  # local
+    from .budget import StageBudget  # local
+    from .repair import Repair  # local: repair imports the engine
+
+    src = Path(project.src)
+    budget = StageBudget("build", QUICK_MAX_CALLS, QUICK_MAX_SECONDS)
+    steps: list[Step] = []
+    repairs: dict = {}
+    fixer = None
+    if repair and ask is not None:
+        fixer = Repair(project, ask=budget.wrap_ask(ask), job=job,
+                       budget=QUICK_MAX_CALLS)
+
+    def record(step: Step) -> Step:
+        steps.append(step)
+        if step.detail:
+            _log(job, f"  {step.name}: {step.detail}")
+        return step
+
+    _log(job, "quick build: no venv, no npm/vite -- the interpreter that runs "
+              "Lazarus also runs the site, and the pages are rendered from "
+              "the template pack")
+    if job is not None and job.stopping:
+        return _quick_result(budget, steps, repairs, False,
+                             ["stopped before anything ran"])
+
+    # 1. The SSR frontend, into frontend/dist -- where publish already looks.
+    pages: dict[str, str] = {}
+    try:
+        _step(job, "rendering the SSR frontend from the template pack")
+        pages = quickbuild.render_site(project)
+        editor = Editor(str(src))
+        for relative, text in sorted(pages.items()):
+            editor.overwrite(relative, text)
+        record(Step("ssr", True, f"{len(pages)} page(s) rendered"))
+    except Exception as exc:  # noqa: BLE001 -- rendering degrades, never fails
+        budget.degrade(f"SSR render failed: {exc}")
+        record(Step("ssr", False, str(exc)))
+
+    # 2. The backend must import -- repaired under the two-round cap, and a
+    #    failure that survives is recorded, not fatal.
+    imported = runtime.import_check(src, job=job)
+    if not imported.ok:
+        rounds_left = QUICK_REPAIR_ROUNDS
+        imported, rounds_left, outcome = _quick_converge(
+            "import", lambda: runtime.import_check(src, job=job),
+            fixer, rounds_left=rounds_left, budget=budget, job=job)
+        if outcome:
+            repairs["import"] = outcome
+    record(imported)
+    if not imported.ok:
+        first_line = (imported.detail or "").strip().splitlines()
+        budget.degrade("the backend does not import; the static pages are "
+                       "published without the API: "
+                       + (first_line[-1] if first_line else "unknown error"))
+
+    # 3. The generated tests. Without a venv `run_tests` is a documented
+    #    no-op, so the quick path runs it for the record only.
+    if imported.ok:
+        record(runtime.run_tests(src, job=job))
+
+    # 4. Audit findings, only while budget lasts, never blocking.
+    if imported.ok and fixer is not None and fixer.calls_left > 0 \
+            and not budget.expired and not (job is not None and job.stopping):
+        program = projects.read_json(project.program_path, default={}) or {}
+        if program.get("todo"):
+            outcome = fixer.from_todo(program)
+            if outcome.get("fixed"):
+                projects.write_json(project.program_path, program)
+                repairs["todo"] = outcome
+                record(runtime.import_check(src, job=job))
+
+    # 5. Publish and serve -- the part that must survive everything above.
+    published = False
+    if pages or (src / "frontend" / "dist").is_dir():
+        published = record(publish(src, output_dir, job=job)).ok
+    if imported.ok:
+        served = record(runtime.start(src, job=job))
+        if served.ok:
+            smoked = record(runtime.smoke_probe(src, job=job))
+            if not smoked.ok:
+                budget.degrade(f"smoke probe: {smoked.detail}")
+            record(_run_runtime_agent_quick(project, ask=ask, job=job))
+        else:
+            budget.degrade(f"the server did not start: {served.detail}")
+    elif published:
+        _log(job, "serving the static pages only -- the API is not up in "
+                  "this degraded preview")
+
+    ok = published or any(s.ok and s.name == "serve" for s in steps)
+    return _quick_result(budget, steps, repairs, ok)
+
+
+def _quick_result(budget, steps: list[Step], repairs: dict, ok: bool,
+                  extra_degradations: list[str] | None = None) -> dict:
+    """The quick build's report: the standard shape, plus mode and honesty."""
+    degradations = list(budget.reasons) + list(extra_degradations or [])
+    failed = next((s.name for s in steps if not s.ok), "")
+    return {
+        "ok": ok,
+        "mode": "quick",
+        "degraded": bool(degradations),
+        "degradations": degradations,
+        "steps": [{"name": s.name, "ok": s.ok, "detail": s.detail}
+                  for s in steps],
+        "failed": failed if not ok else "",
+        "reason": next((s.detail for s in steps if not s.ok), ""),
+        "url": next((s.detail for s in steps if s.name == "serve" and s.ok), ""),
+        "repairs": repairs,
+        "telemetry": budget.telemetry(),
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  Publishing
 # ══════════════════════════════════════════════════════════════════════
 
@@ -260,6 +535,50 @@ def publish(src: Path, output_dir: Path, *, job=None) -> Step:
     _prune_empty(emptied, output_dir)
     _log(job, f"published {len(written)} file(s) to {output_dir}")
     return Step("publish", True, f"{len(written)} files")
+
+
+def hot_publish(src: Path, output_dir: Path, relatives: list[str], *,
+                job=None) -> Step:
+    """
+    Copy only the named frontend files to the preview directory.
+
+    This is the edit loop's rebuild: one page changed, one page copied. The
+    manifest is merged rather than rewritten -- a hot publish must never
+    un-publish a file a full build put there. Paths are dist-relative and
+    vetted the same way `publish` vets its own output: anything that climbs
+    out of the output directory is skipped, not clamped.
+    """
+    from . import projects  # local: projects imports nothing from here
+
+    dist = Path(src) / "frontend" / "dist"
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = output_dir / PUBLISH_MANIFEST
+
+    previous = projects.read_json(manifest_path, default={}) or {}
+    files = [str(f) for f in (previous.get("files") or [])]
+
+    copied = 0
+    for relative in relatives:
+        text = str(relative).replace("\\", "/").lstrip("/")
+        if ".." in text.split("/"):
+            _log(job, f"  hot publish skipped a climbing path: {relative}")
+            continue
+        source = dist / text
+        if not source.is_file():
+            continue
+        target = output_dir / text
+        if not _inside(output_dir, target):
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        if text not in files:
+            files.append(text)
+        copied += 1
+
+    projects.write_json(manifest_path, {"files": sorted(files)})
+    _log(job, f"hot-published {copied} file(s) to {output_dir}")
+    return Step("hot_publish", True, f"{copied} files")
 
 
 def _inside(base: Path, target: Path) -> bool:
@@ -336,6 +655,13 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True
     from . import runtime  # local: runtime imports from here
     from . import projects  # local: projects imports nothing from here
     from .repair import Repair  # local: repair imports the engine
+
+    # Fast Mode: a quick program takes the whole different road -- no venv,
+    # no npm, SSR pages, capped repair, degrade-instead-of-fail. The standard
+    # path below is untouched, byte for byte.
+    if _is_quick_build(project):
+        return _build_quick(project, output_dir, job=job, ask=ask,
+                            repair=repair)
 
     src = Path(project.src)
     steps: list[Step] = []

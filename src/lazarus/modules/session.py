@@ -34,7 +34,7 @@ from pathlib import Path
 
 from ..engine import (blueprint_engine, compiler_engine, intake, lib,
                       proposal_engine)
-from . import executor, jobs, projects, toolchain
+from . import executor, jobs, live_edit, projects, toolchain
 
 IDLE = "idle"
 PROPOSAL_REVIEW = "proposal_review"
@@ -42,6 +42,11 @@ BLUEPRINT_REVIEW = "blueprint_review"
 PROGRAM_REVIEW = "program_review"
 BUILT = "built"
 LIVE = "live"
+# Fast Mode's edit session (M3): the site is live and the user is iterating on
+# it by chat. Transient by nature -- one message, one small job -- so it is
+# persisted only while that job runs, and `handle()` heals it back to LIVE if
+# a crash ever left it on disk with no thread behind it.
+LIVE_EDITING = "live_editing"
 # The user said "no" at the install gate: this project is closed. Routing an
 # archived session to `_idle` keeps the honest half of the old behaviour (a
 # new project can be described right here) without the lie of reusing LIVE --
@@ -156,6 +161,13 @@ _MESSAGES = {
         "built_flawed": ("ساخت تمام شد ولی {flawed} فایل کامل نیست و {failed} "
                          "دستور شکست خورد.\nبا همین ادامه بدهم و نصب کنم؟"),
         "install_started": "دارم پکیج‌ها را نصب و پروژه را build می‌کنم.",
+        "edit_started": ("دارم تغییر را روی سایت زنده اعمال می‌کنم — حداکثر "
+                          "۲ دقیقه (۲ کال). پیشرفت همین‌جا گزارش می‌شود."),
+        "edit_done": "اعمال شد: {files}. پیش‌نمایش تازه شد.",
+        "edit_rolled_back": ("تغییر اعمال نشد و کامل برگردانده شد — سایت روی "
+                              "نسخهٔ قبلی سالم است.\nدلیل: {reason}"),
+        "edit_nothing": ("پچ قابل اعمالی پیدا نکردم. دقیق‌تر بگویید کدام صفحه "
+                          "یا بخش را می‌خواهید عوض کنید."),
         "install_gate": ("پروژه ساخته شده و منتظر نصب است. برای نصب بنویسید "
                          "«نصب کن» و برای رها کردنش بنویسید «نه». برای پروژهٔ "
                          "جدید یک گفتگوی تازه شروع کنید."),
@@ -211,6 +223,14 @@ _MESSAGES = {
                          "and {failed} instructions failed.\nGo on and install "
                          "anyway?"),
         "install_started": "Installing packages and building the project.",
+        "edit_started": ("Applying that change to the live site -- at most 2 "
+                          "minutes (2 calls). Progress is reported here."),
+        "edit_done": "Applied: {files}. The preview is refreshed.",
+        "edit_rolled_back": ("The change did not hold and was fully rolled "
+                              "back -- the site is healthy on the previous "
+                              "version.\nReason: {reason}"),
+        "edit_nothing": ("I could not produce an applicable patch. Say more "
+                          "precisely which page or section to change."),
         "install_gate": ("The project is built and waiting to be installed. "
                          "Say \"install\" to install it, or \"no\" to leave it -- "
                          "you can describe a new project right here afterwards."),
@@ -350,6 +370,12 @@ class Session:
             return self._say(self._text("busy", label=running.label or running.kind),
                              WORKING, job=running.id)
 
+        if self.state == LIVE_EDITING and running is None:
+            # An edit is one small job; a LIVE_EDITING state on disk with no
+            # thread behind it is a crash's fingerprint, not a session. The
+            # site itself is still live, so the honest state is LIVE.
+            self.data["state"] = LIVE
+
         detected = intake.detect_language(message)
         if intake.is_substantive(message):
             # A stray "ok" must not flip the conversation into English.
@@ -360,6 +386,8 @@ class Session:
             BLUEPRINT_REVIEW: self._review_blueprint,
             PROGRAM_REVIEW: self._review_program,
             BUILT: self._review_built,
+            LIVE: self._live_chat,
+            LIVE_EDITING: self._live_chat,
             ARCHIVED: self._idle,
         }.get(self.state, self._idle)
         payload = route(message)
@@ -814,6 +842,79 @@ class Session:
 
         return self._launch("install", work, self._text("install_started"),
                             label="install")
+
+    # ═══════════════════════════════════════════════════════════════════
+    #  Live site -- the chat edit loop (Fast Mode, M3)
+    # ═══════════════════════════════════════════════════════════════════
+
+    def _live_chat(self, message: str) -> dict:
+        """
+        The site is live: a substantive message is now an edit request.
+
+        Before this state existed, a LIVE session routed to `_idle`, so the
+        message that followed a finished build was screened as a *new*
+        project -- the one outcome the owner's directive rules out. Here the
+        conversation stuff (a greeting, thanks, "تو کی هستی") still gets the
+        canned answer with zero calls, and everything else is a targeted
+        patch against the running site.
+        """
+        kind = intake.screen_message(message)
+        if kind in ("greeting", "about", "smalltalk", "nonsense") \
+                and not intake.is_substantive(message):
+            self.data["unclear"] = 0
+            return self._say(self._canned(
+                {"greeting": "greet", "about": "about",
+                 "smalltalk": "smalltalk", "nonsense": "nonsense"}[kind]))
+        if kind == "quit":
+            return self._say(self._canned("bye"))
+        if kind in ("empty", "filler") or (kind == "unclear"
+                                           and not intake.is_substantive(message)):
+            step = min(self.data.get("unclear", 0), len(_LADDER) - 1)
+            self.data["unclear"] = self.data.get("unclear", 0) + 1
+            return self._say(self._canned(_LADDER[step]))
+        # Everything else -- "signal", "force", "project", "partial", and an
+        # unclear message with real substance in it -- is an edit request: the
+        # user is pointing at their live site, and the AI Studio contract says
+        # take them at their word.
+        blocked = self._ready()
+        if blocked:
+            return self._say(blocked, ERROR)
+        return self._start_live_edit(message)
+
+    def _start_live_edit(self, message: str) -> dict:
+        """One message, one small edit job, the site stays live throughout."""
+        blocked = self._ready()
+        if blocked:
+            return self._say(blocked, ERROR)
+        project = self.project
+        config = self.config
+        output_dir = config.output_dir
+
+        def work(job):
+            lib.use_config(config)
+            project.activate()
+            result = live_edit.run_edit(project, message, job=job,
+                                        ask=lib.ask_ai,
+                                        output_dir=output_dir)
+            # The site stays live whatever happened to the edit: a held patch
+            # leaves it better, a rolled-back one leaves it where it was.
+            self._settle(LIVE)
+            applied = result.get("applied") or []
+            if result.get("rolled_back"):
+                return self._say(self._text(
+                    "edit_rolled_back", reason=result.get("reason") or ""),
+                    ERROR)
+            if not applied:
+                return self._say(self._text("edit_nothing"), CHAT)
+            reply = self._text("edit_done", files=", ".join(applied))
+            if result.get("degraded"):
+                for note in (result.get("telemetry") or {}).get("degradations", []):
+                    reply += f"\n• {note}"
+            return self._say(reply, "done",
+                             files=[{"name": name} for name in applied])
+
+        return self._launch("edit", work, self._text("edit_started"),
+                            label="live edit")
 
     # ═══════════════════════════════════════════════════════════════════
     #  Jobs
