@@ -282,6 +282,7 @@ def test_a_stop_reaches_the_blueprint_and_lands_on_a_resume_gate(
     is live wiring to this very job, not a decoration."""
     project = projects.get(config, "a shop")
     projects.set_current(config, project)
+    config.data["build_depth"] = "standard"
     monkeypatch.setattr(S.lib, "has_key", lambda: True)
     monkeypatch.setattr(S.proposal_engine, "load_proposal", lambda path: ({}))
 
