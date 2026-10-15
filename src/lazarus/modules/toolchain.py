@@ -230,37 +230,42 @@ def build_frontend(src: Path, *, job=None) -> Step:
 #  Fast Mode: the quick path (no venv, no npm, SSR pages)
 # ══════════════════════════════════════════════════════════════════════
 
+def _program_record(project) -> dict:
+    """The whole program record -- source and the recorded profile target."""
+    from . import projects  # local: projects imports nothing from here
+    return projects.read_json(project.program_path, default={}) or {}
+
+
 def _program_source(project) -> dict:
     """The program's `source` block -- where the compiler recorded the depth."""
-    from . import projects  # local: projects imports nothing from here
-    program = projects.read_json(project.program_path, default={}) or {}
-    return program.get("source") or {}
+    return _program_record(project).get("source") or {}
 
 
 def _is_quick_build(project) -> bool:
     """
     True when this project's build should take the quick path.
 
-    Two independent signals, either of which is decisive:
+    Two independent signals, both read off *this project's recorded program*
+    (integration fix, Agent A: a module being importable says nothing about
+    the program at hand -- the standard-path repair tests proved it, failing
+    with ``failed == "ssr"`` the moment FA and FC shared a tree):
 
     * the compiler recorded ``depth: "quick"`` in the program (the settings
       page's default; a quick program writes no ``frontend/`` files at all);
-    * Agent A's quick profile (task FA) carries a ``no_venv`` flag -- the
-      contract `prompts/agent-A-fastmode.md` names -- once that module is on
-      main.
+    * the compiler recorded the quick profile's ``target`` for this program
+      -- `program["target"] = profile.describe()` -- and that describe says
+      ``no_venv: True``. The profile being *selected* for this program is
+      the contract `prompts/agent-A-fastmode.md` names; the profile merely
+      *existing* on main is not.
 
     The flag is only honoured when the tree really has no frontend to build:
     a no-venv run against a React tree would publish nothing. The disk is the
     judge, not the flag.
     """
-    if _program_source(project).get("depth") == "quick":
+    program = _program_record(project)
+    if (program.get("source") or {}).get("depth") == "quick":
         return True
-    try:  # Agent A's FA profile, the moment it is on main
-        from ..engine.profiles import quick as quick_profile
-    except ImportError:
-        return False
-    if not (getattr(quick_profile, "NO_VENV", False)
-            or getattr(quick_profile, "no_venv", False)):
+    if (program.get("target") or {}).get("no_venv") is not True:
         return False
     src = Path(project.src)
     return not (src / "frontend" / "package.json").is_file()
