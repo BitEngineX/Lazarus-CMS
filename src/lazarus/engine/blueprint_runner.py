@@ -16,6 +16,7 @@ known parent package" before it reaches a single line of its own code.
     python -m lazarus.engine.blueprint_runner                  # resumes there
     python -m lazarus.engine.blueprint_runner --only methods
     python -m lazarus.engine.blueprint_runner --validate-only  # free, no calls
+    python -m lazarus.engine.blueprint_runner --quick          # Fast Mode: 1 call, <= 12 pages
 """
 
 from __future__ import annotations
@@ -33,10 +34,13 @@ lib.utf8_console()
 
 from .blueprint_engine import (  # noqa: E402
     BLUEPRINT_PATH,
+    QUICK_DEFAULT_MAX_CALLS,
+    QUICK_DEFAULT_MAX_SECONDS,
     STAGES,
     blueprint_report,
     build_blueprint,
     load_blueprint,
+    quick_blueprint,
     remaining_units,
     save_blueprint,
     validate,
@@ -65,6 +69,14 @@ def show_report(data: dict) -> None:
     print(f'  {report["contracted"]}/{report["methods"]} methods with a full contract')
     print(f'  {report["tables"]} tables | {report["screens"]} screens '
           f'| {report["endpoints"]} endpoints | {report["use_cases"]} use cases')
+
+    quick = report.get("quick")
+    if quick:
+        print(f'\n  FAST MODE: {quick["calls"]} call(s) '
+              f'| {quick["seconds"]}s'
+              f' | {"DEGRADED" if quick.get("degraded") else "complete"}')
+        for reason in (quick.get("degraded_reasons") or [])[:6]:
+            print(f'    ~ {reason}')
 
     validation = data.get("validation") or {}
     print(f'\n  Validation: {report["status"]}'
@@ -103,12 +115,58 @@ def show_report(data: dict) -> None:
     print(RULE)
 
 
+def quick(args) -> None:
+    """
+    The Fast Mode path: one model call for the whole design, no unit loop.
+
+    The output is an ordinary blueprint JSON - the same schema, the same
+    gates downstream - just smaller (at most twelve pages) and honest
+    about what was filled from the templates instead of designed.
+    """
+    proposal = _load(args.proposal)
+    if not proposal.get("user_confirmed") and not proposal.get("confirmed"):
+        if not args.yes_unconfirmed:
+            raise SystemExit(
+                "  this proposal has not been confirmed yet.\n"
+                "  Confirm it in the app first, or pass --yes-unconfirmed "
+                "to build from it anyway.")
+
+    print("\n" + RULE)
+    print("  BUILDING BLUEPRINT - FAST MODE")
+    print(RULE)
+    print(f"  from {args.proposal}")
+    print(f"  to   {args.out}")
+    print(f"  budget: {args.max_calls} call(s), {args.max_seconds}s")
+
+    started = time.time()
+    data = quick_blueprint(
+        proposal,
+        path=args.out,
+        proposal_path=args.proposal,
+        max_calls=args.max_calls,
+        max_seconds=args.max_seconds,
+        progress=lambda message: print(message, flush=True),
+    )
+
+    print(f'\n  Done in {time.time() - started:.0f}s '
+          f'({STATS["calls"]} requests, {STATS["retries"]} retries)')
+    show_report(data)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build a design blueprint from a proposal.")
     parser.add_argument("--proposal", default=PROPOSAL_PATH,
                         help="proposal JSON to read (default: json/proposal.json)")
     parser.add_argument("--out", default=BLUEPRINT_PATH,
                         help="blueprint JSON to write (default: json/blueprint.json)")
+    parser.add_argument("--quick", action="store_true",
+                        help="Fast Mode: one model call, at most 12 pages, "
+                             "degrade instead of retry (default budget: "
+                             f"{QUICK_DEFAULT_MAX_CALLS} calls / "
+                             f"{QUICK_DEFAULT_MAX_SECONDS}s)")
+    parser.add_argument("--max-seconds", type=int, default=None,
+                        help="quick only: give up on the model after this "
+                             "many seconds and fill from the templates")
     parser.add_argument("--resume", action="store_true",
                         help="explicit form of the default: skip units already built")
     parser.add_argument("--fresh", action="store_true",
@@ -139,6 +197,12 @@ def main() -> None:
         save_blueprint(data, args.out)
         print(f'  {result["error_count"]} errors, {result["warning_count"]} warnings')
         show_report(data)
+        return
+
+    if args.quick:
+        args.max_calls = args.max_calls or QUICK_DEFAULT_MAX_CALLS
+        args.max_seconds = args.max_seconds or QUICK_DEFAULT_MAX_SECONDS
+        quick(args)
         return
 
     proposal = _load(args.proposal)

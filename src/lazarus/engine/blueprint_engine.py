@@ -84,11 +84,14 @@ from .blueprint_stages import (  # noqa: F401  (surface contract)
     _HTTP_METHODS,_VISIBILITY,_REL_KINDS,_STEREOTYPES,build_context,build_architecture,
     build_inventory,_apply_inventory,build_class_detail,_apply_class_detail,build_methods,_apply_methods,
     build_tables,_apply_tables,build_ui,build_api,_apply_api,build_use_cases,
-    _apply_use_cases)
+    _apply_use_cases,
+    QUICK_MAX_PAGES,QUICK_MAX_ENTITIES,QUICK_MAX_ATTRIBUTES,QUICK_MAX_CAPABILITIES,
+    PAGE_TEMPLATES,build_quick_map,apply_quick_map,default_quick_map)
 from .blueprint_validate import (  # noqa: F401  (surface contract)
     _CONTAINERS,_PRIMITIVES,_TYPE_TOKEN,_issue,_type_names,_known_types,
     _check_types,_check_references,_check_structure,_check_contracts,_check_data_model,_check_api_and_flows,
-    _check_scope,errors_of,validate,_rebuild,_apply_rebuild,repair)
+    _check_scope,errors_of,validate,_rebuild,_apply_rebuild,repair,
+    QUICK_GATE_CHECKS,validate_quick)
 
 MAX_REPAIR_ROUNDS = int(os.environ.get("LAZARUS_BP_REPAIR_ROUNDS", "2"))
 
@@ -103,7 +106,7 @@ def blueprint_report(data: dict) -> dict:
     methods = [m for c in classes_of(data) for m in c.get("methods") or []]
     contracted = [m for m in methods if m.get("inputs") is not None]
     validation = data.get("validation") or {}
-    return {
+    report = {
         "modules": len((data.get("architecture") or {}).get("modules") or []),
         "classes": len(classes_of(data)),
         "enums": len(data.get("enums") or []),
@@ -120,6 +123,12 @@ def blueprint_report(data: dict) -> dict:
         "units_done": len(data["progress"]["completed"]),
         "units_failed": len(data["progress"]["failed"]),
     }
+    # Quick runs carry their own telemetry block; standard blueprints never
+    # grow this key, so nothing downstream has to learn a new shape.
+    quick = data.get("quick")
+    if quick:
+        report["quick"] = quick
+    return report
 
 
 
@@ -426,4 +435,167 @@ def build_blueprint(
 
     data["progress"]["calls_used"] = budget.total
     save_blueprint(data, path)
+    return data
+
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Fast Mode - the quick path (FB)
+# ══════════════════════════════════════════════════════════════════════
+
+# The spec's budget line for the quick map: one call is the design, three is
+# the hard ceiling when the API misbehaves. The seconds ceiling comes from
+# the same table: 420s for the whole blueprint stage.
+QUICK_DEFAULT_MAX_CALLS = 3
+QUICK_DEFAULT_MAX_SECONDS = 420
+
+
+def quick_blueprint(
+    proposal: dict,
+    *,
+    path: str = BLUEPRINT_PATH,
+    proposal_path: str | None = None,
+    max_calls: int = QUICK_DEFAULT_MAX_CALLS,
+    max_seconds: float = QUICK_DEFAULT_MAX_SECONDS,
+    budget: Budget | None = None,
+    progress=None,
+    should_stop: Callable[[], bool] | None = None,
+) -> dict:
+    """
+    The Fast Mode blueprint: one model call, at most twelve pages, a site.
+
+    Where `build_blueprint` walks nine stages over ~30 units (40-90 calls,
+    60-150 minutes), quick buys the whole design in ONE call with a compact
+    schema anchored on the wheel's ten page templates, then expands it
+    rule-based into the same blueprint schema the standard stages produce.
+    The compiler and the assembler cannot tell a quick run happened - the
+    output is just a smaller, valid blueprint.
+
+    Degradation is the design, not a failure mode: whenever the model said
+    nothing usable - the call failed, the budget ran out, the reply missed
+    pages or entities - the gap is filled from the default profile and the
+    fact is recorded in `data["quick"]` with `degraded: true`. There is no
+    infinite retry and no complete failure: quick always returns a
+    blueprint, either from the model's map or from the template defaults.
+
+    `budget`, when given, is any object with the standard Budget protocol
+    (`take()`, `exhausted`, `total`); the session passes the run-wide Budget
+    so quick spends from the same purse as every other stage. The seconds
+    cap is enforced locally against `max_seconds` (spec: 420s).
+
+    A quick blueprint always starts fresh and overwrites `path`.
+    """
+    def say(message: str):
+        if progress:
+            progress(message)
+
+    def stopped() -> bool:
+        return bool(should_stop and should_stop())
+
+    started = time.monotonic()
+    # The floor only guards a zero or negative caller config; the spec's
+    # default is 420s. Tests drive the cap with fractions of a second.
+    deadline = started + max(0.05, float(max_seconds))
+
+    data = blank_blueprint()
+
+    brief = proposal.get("project_brief") or {}
+    name = brief.get("project_name") or "(unknown)"
+    data["source"] = {
+        "proposal_path": proposal_path,
+        "project_name": name,
+        "project_type": brief.get("project_type"),
+        "proposal_score": (proposal.get("audit") or {}).get("status"),
+        "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "mode": "quick",
+    }
+
+    if budget is None:
+        budget = Budget(max_calls=max_calls)
+
+    degraded: list[str] = []
+    quick_map: dict | None = None
+    attempts = 0
+    calls_made = 0  # what QUICK spent - the purse may be shared run-wide
+    last_error = ""
+
+    while quick_map is None:
+        if attempts == 0 and stopped():
+            degraded.append("stopped by request - filled from the templates")
+            break
+        if attempts and (stopped() or budget.exhausted or budget.walled
+                         or time.monotonic() >= deadline):
+            if stopped():
+                degraded.append("stopped by request mid-map - filled from "
+                                "the templates")
+            elif time.monotonic() >= deadline:
+                degraded.append(f"seconds budget of {int(max_seconds)}s ran "
+                                f"out - filled from the templates")
+            elif budget.walled:
+                degraded.append("the API is rate limiting - filled from the "
+                                "templates")
+            else:
+                degraded.append(f"call budget of {budget.max_calls} ran out "
+                                f"- filled from the templates")
+            break
+        if not budget.take():
+            degraded.append(f"call budget of {budget.max_calls} ran out "
+                            f"- filled from the templates")
+            break
+        attempts += 1
+        calls_made += 1
+        try:
+            quick_map = build_quick_map(proposal)
+        except AIError as exc:
+            last_error = str(exc)
+            say(f"  ! quick map call {attempts} failed: {last_error}")
+
+    if quick_map is None:
+        # No usable map from the model - the rule-based path is the whole
+        # reason quick never comes back empty-handed.
+        if attempts and last_error:
+            degraded.append(f"no usable map after {attempts} call(s): "
+                            f"{last_error}")
+        quick_map = default_quick_map(proposal)
+
+    reasons = apply_quick_map(data, quick_map)
+    degraded.extend(reasons)
+
+    gate = validate_quick(data)
+    if errors_of(gate):
+        degraded.append(f"quick gate failed with {gate['error_count']} "
+                        f"error(s) - the design needs the standard run")
+
+    result = validate(data)
+    if errors_of(result):
+        degraded.append(f"validation reports {result['error_count']} "
+                        f"error(s) after synthesis")
+
+    elapsed = time.monotonic() - started
+    data["quick"] = {
+        "mode": "quick",
+        "calls": calls_made,
+        "budget_total": budget.total,
+        "attempts": attempts,
+        "seconds": round(elapsed, 1),
+        "max_seconds": int(max_seconds),
+        "degraded": bool(degraded),
+        "degraded_reasons": degraded,
+        "pages": len((data.get("ui") or {}).get("screens") or []),
+        "entities": len(entity_classes(data)),
+        "gate": {
+            "status": gate["status"],
+            "checks": gate["checks"],
+            "error_count": gate["error_count"],
+            "warning_count": gate["warning_count"],
+        },
+    }
+    data["progress"]["completed"] = ["quick"]
+    data["progress"]["calls_used"] = budget.total
+    save_blueprint(data, path)
+
+    say(f'  quick: {data["quick"]["pages"]} pages, '
+        f'{data["quick"]["entities"]} entities, '
+        f'{calls_made} call(s), {elapsed:.0f}s'
+        + (" - degraded" if degraded else ""))
     return data
