@@ -51,6 +51,13 @@ MAX_REPAIR_ROUNDS = int(os.environ.get("LAZARUS_REPAIR_ROUNDS", "2"))
 # bar. The pipeline says "[1/5]" through "[5/5]"; the repair round reuses step
 # 5 however many times it runs, so the bar never exceeds its own total.
 STAGE_COUNT = 5
+
+# The one-call quick proposal's honest denominator: one model call, applying
+# the answers, then the free local gates and the save. Announcing these with
+# the standard five's numbers would borrow progress from stages quick does
+# not run.
+QUICK_STAGE_COUNT = 3
+
 MIN_ANSWER_CHARS = 60
 
 
@@ -1143,6 +1150,12 @@ def quick(description: str, *, data: dict | None = None,
     data["user_description"] = description
     data["mode"] = "quick"
 
+    # Same numbered contract as `build_blueprint`: the session turns
+    # "[n/m] label" lines into the stage bar's counter and label. Without
+    # them the bar shows the bare stage name and the owner reads that as
+    # "it stopped telling me where the work is".
+    say("[1/3] drafting the proposal (one call)...")
+
     try:
         meter.charge()  # one logical proposal call, schema retry included
         raw = ask_json(
@@ -1181,6 +1194,7 @@ def quick(description: str, *, data: dict | None = None,
     data["project_brief"] = brief
     data["detected_language"] = brief.get("content_language")
 
+    say("[2/3] applying the answers to the document...")
     filled = 0
     for _, item in iter_items(data):
         answer = str(answers.get(item["id"]) or "").strip()
@@ -1192,6 +1206,7 @@ def quick(description: str, *, data: dict | None = None,
 
     # The local gates and the local cross-check are free and always run;
     # the model audit pass does not (that is the point of quick).
+    say("[3/3] local gates and save...")
     run_gates(data)
     data["audit"] = {
         "status": "local_only_quick",

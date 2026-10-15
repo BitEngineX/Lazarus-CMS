@@ -158,6 +158,11 @@ STAGES = ("context", "architecture", "inventory", "classes", "methods",
 # A bar built from eleven would stall one short of the end on every clean run.
 STAGE_COUNT = 10
 
+# The quick map's own honest denominator. It really does four things -- one
+# model call, the rule-based expansion, the quick gate, validation + save --
+# and announcing them with the standard ten's numbers would be the same lie
+# in reverse: progress without the work behind it.
+QUICK_STAGE_COUNT = 4
 
 
 def build_blueprint(
@@ -519,6 +524,12 @@ def quick_blueprint(
     calls_made = 0  # what QUICK spent - the purse may be shared run-wide
     last_error = ""
 
+    # Numbered announcements, same contract as `build_blueprint`: the session
+    # parses "[n/m] label" into the stage bar's counter. Without them the bar
+    # renders the bare stage name for the whole stage -- the owner reads that
+    # as "Lazarus stopped reporting where it is".
+    say("[1/4] drawing the quick map (one call)...")
+
     while quick_map is None:
         if attempts == 0 and stopped():
             degraded.append("stopped by request - filled from the templates")
@@ -558,14 +569,20 @@ def quick_blueprint(
                             f"{last_error}")
         quick_map = default_quick_map(proposal)
 
+    # This step is where the map's entities become real tables and pages --
+    # the quick run's version of the standard loop's sixth stage, so the
+    # label deliberately matches what the owner already knows by name.
+    say("[2/4] mapping entities onto tables...")
     reasons = apply_quick_map(data, quick_map)
     degraded.extend(reasons)
 
+    say("[3/4] running the quick gate...")
     gate = validate_quick(data)
     if errors_of(gate):
         degraded.append(f"quick gate failed with {gate['error_count']} "
                         f"error(s) - the design needs the standard run")
 
+    say("[4/4] validating and saving the blueprint...")
     result = validate(data)
     if errors_of(result):
         degraded.append(f"validation reports {result['error_count']} "

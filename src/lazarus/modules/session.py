@@ -537,13 +537,26 @@ class Session:
             lib.use_config(self.config)
             project.activate()
             job.log(f"endpoint: {lib.describe_endpoint()}")
-            # Same numbered-stage reporter as the blueprint: this engine
-            # announces "[2/5] answering all sections...", so the bubble and
-            # the progress bar read it without either side special-casing.
-            report = _stage_reporter(job, proposal_engine.STAGE_COUNT)
+            # The settings page's depth chooses the proposal path too (spec
+            # row 1: quick = the whole document in one call, 180s). Before
+            # 5.13.2 `quick()` existed only as a library -- the session always
+            # walked the five-stage loop, whose 10-20 calls quietly spent most
+            # of a quick run's whole 17-call purse on stage one alone.
+            depth = (self.config.data or {}).get("build_depth") or "quick"
+            if depth not in ("standard", "quick"):
+                depth = "quick"
             path = str(project.proposal_path)
             try:
                 if change:
+                    # A revision regenerates only the answers the change
+                    # touches; the one-call map has no revision shape of its
+                    # own, so every depth walks `apply_change` here. Its own
+                    # label map: this engine's "[2/5] answering all sections"
+                    # is not the blueprint's "[2/10] architecture", and the
+                    # shared map once rendered the first as the second.
+                    report = _stage_reporter(
+                        job, proposal_engine.STAGE_COUNT,
+                        labels=_STANDARD_PROPOSAL_LABELS_FA)
                     proposal = proposal_engine.load_proposal(path)
                     proposal_engine.apply_change(proposal, change,
                                                  progress=report,
@@ -557,9 +570,28 @@ class Session:
                         return self._say(self._text("stopped") + "\n"
                                          + self._text("resume"))
                     proposal_engine.save_proposal(proposal, path)
+                elif depth == "quick":
+                    # The one-call document, with the quick map's own three
+                    # honest steps driving the bar -- "[2/3] applying the
+                    # answers" reads as work because it is work.
+                    proposal = proposal_engine.quick(
+                        description, path=path,
+                        progress=_stage_reporter(
+                            job, proposal_engine.QUICK_STAGE_COUNT,
+                            labels=_QUICK_PROPOSAL_LABELS_FA),
+                        language=self.language,
+                        should_stop=lambda: job.stopping)
+                    # quick saves a complete document by design -- even the
+                    # degrade path writes a full rule-based skeleton -- so a
+                    # stop that lands mid-call has nothing half-written to
+                    # unwind: the review settle below is the honest landing,
+                    # not idle-with-retry.
                 else:
                     proposal = proposal_engine.build_proposal(
-                        description, path=path, progress=report,
+                        description, path=path,
+                        progress=_stage_reporter(
+                            job, proposal_engine.STAGE_COUNT,
+                            labels=_STANDARD_PROPOSAL_LABELS_FA),
                         language=self.language,
                         should_stop=lambda: job.stopping)
                     if job.stopping:
@@ -657,11 +689,18 @@ class Session:
                             "پرش می‌خورد")
             try:
                 if depth == "quick":
+                    # The quick map announces its own four numbered steps
+                    # ("[2/4] mapping entities onto tables..."); this reporter
+                    # turns them into the bar's counter in Persian. A bare
+                    # `job.log` here is how 5.13.1 lost the detail the owner
+                    # had learned to read: the stage showed only its name.
                     blueprint = blueprint_engine.quick_blueprint(
                         proposal,
                         path=str(project.blueprint_path),
                         proposal_path=str(project.proposal_path),
-                        progress=lambda m: job.log(m),
+                        progress=_stage_reporter(
+                            job, blueprint_engine.QUICK_STAGE_COUNT,
+                            labels=_QUICK_BLUEPRINT_LABELS_FA),
                         should_stop=lambda: job.stopping)
                 else:
                     blueprint = blueprint_engine.build_blueprint(
@@ -1031,11 +1070,14 @@ class Session:
 _STAGE_LINE = re.compile(r"\[(\d+)\s*/\s*(\d+)\]\s*(.*)")
 
 
-# The engine announces stages in English ("[6/10] mapping entities onto
-# tables..."); the bubble and the stage bar speak Persian. The numbered
-# stage names are a fixed set of ten, so a map is honest here -- an unknown
-# label falls through to the raw text.
+# The engines announce stages in English ("[6/10] mapping entities onto
+# tables..."); the bubble and the stage bar speak Persian. Each numbered
+# pipeline has its own fixed set of names, so each gets its own map keyed by
+# the stage's index -- a map shared across pipelines is how a proposal's
+# "answering all sections" once rendered as the blueprint's "طراحی معماری".
+# An unknown label falls through to the raw text.
 _STAGE_LABELS_FA = {
+    # the standard blueprint: ten stages
     1: "خواندن پیش‌زمینهٔ پروژه",
     2: "طراحی معماری",
     3: "نام‌گذاری کلاس‌ها",
@@ -1048,8 +1090,32 @@ _STAGE_LABELS_FA = {
     10: "اعتبارسنجی و ترمیم",
 }
 
+# the quick blueprint: the four things the one-call map really does
+_QUICK_BLUEPRINT_LABELS_FA = {
+    1: "ترسیم نقشه با یک کال",
+    2: "نگاشت موجودیت‌ها روی جدول‌ها",
+    3: "دروازهٔ سریع نقشه",
+    4: "اعتبارسنجی و ذخیرهٔ نقشه",
+}
 
-def _stage_reporter(job, total: int):
+# the standard proposal: five stages
+_STANDARD_PROPOSAL_LABELS_FA = {
+    1: "ساخت بریف پروژه",
+    2: "پاسخ‌دادن به همهٔ بخش‌ها",
+    3: "دروازه‌های کیفی محلی",
+    4: "بررسی تناقض میان بخش‌ها",
+    5: "دور ترمیم",
+}
+
+# the quick proposal: the three things the one call really does
+_QUICK_PROPOSAL_LABELS_FA = {
+    1: "پیش‌نویس پروپوزال در یک کال",
+    2: "اعمال پاسخ‌ها روی سند",
+    3: "دروازه‌های محلی و ذخیره",
+}
+
+
+def _stage_reporter(job, total: int, labels: dict | None = None):
     """
     A `progress` callback that also drives the job's step counter.
 
@@ -1060,6 +1126,11 @@ def _stage_reporter(job, total: int):
     numbered ones additionally move the counter, which is what the progress bar
     and the chat bubble read.
 
+    `labels` translates the announced index into Persian. Every pipeline has
+    its own map -- the standard blueprint's ten, the quick map's four, the
+    proposals' five and three -- because the same index means different work
+    in different pipelines.
+
     The counter only ever moves forward. A resumed run re-announces the
     earlier stages that still have leftover units -- the disk checkpoints are
     intact, but a counter that walks back reads as lost work, which is
@@ -1068,6 +1139,7 @@ def _stage_reporter(job, total: int):
     """
     job.plan(total)
     high = 0  # the highest stage this run has announced
+    names = labels if labels is not None else _STAGE_LABELS_FA
 
     def report(message: str) -> None:
         nonlocal high
@@ -1082,7 +1154,7 @@ def _stage_reporter(job, total: int):
         job.plan(int(declared) or total)
         if index >= high:
             high = index
-            fa = _STAGE_LABELS_FA.get(index)
+            fa = names.get(index)
             job.at(index, fa or (label.strip().rstrip(".") or f"stage {index}"))
         else:
             job.at(high, f"تکمیل بخش‌های عقب‌ماندهٔ مرحلهٔ {index} از "
