@@ -603,6 +603,50 @@ def create_app():
     # is the browser-level half of the CSRF defence.
     app.config["SESSION_COOKIE_HTTPONLY"] = True
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+    # WEBCLI-02: on https -- direct, or X-Forwarded-Proto through a trusted
+    # proxy -- the session cookie must carry Secure and responses must carry
+    # HSTS, or a network observer reads/steals the session on the wire. On
+    # plain http (loopback dev) nothing changes: a Secure cookie would be
+    # dropped by the browser and HSTS on http is meaningless.
+    # Flask runs after_request handlers BEFORE save_session, so the session
+    # cookie does not exist yet there (the regression test caught exactly
+    # that); the Secure stamp therefore lives in the session interface
+    # itself, mutating only that one response object -- no shared state.
+    def _request_is_https():
+        if request.is_secure:
+            return True
+        # Fresh config per request, same contract as client_ip(): flipping
+        # trust_proxy applies without a restart.
+        if cfg().data.get("trust_proxy"):
+            return (request.headers.get("X-Forwarded-Proto", "")
+                    .split(",")[0].strip().lower() == "https")
+        return False
+
+    @app.after_request
+    def secure_transport(response):
+        if _request_is_https():
+            response.headers.setdefault(
+                "Strict-Transport-Security",
+                "max-age=31536000; includeSubDomains")
+        return response
+
+    _base_interface = app.session_interface
+
+    class _TransportAwareSession(_base_interface.__class__):
+        def save_session(self, app_, session_, response):
+            super().save_session(app_, session_, response)
+            if _request_is_https():
+                cookies = response.headers.getlist("Set-Cookie")
+                if cookies:
+                    del response.headers["Set-Cookie"]
+                    for cookie in cookies:
+                        if "secure" not in cookie.lower():
+                            cookie += "; Secure"
+                        response.headers.add("Set-Cookie", cookie)
+
+    app.session_interface = _TransportAwareSession()
+
     guard = LoginGuard()
     app.extensions["lazarus_login_guard"] = guard
     chat_limiter = TokenBucket(CHAT_RATE, CHAT_BURST)
