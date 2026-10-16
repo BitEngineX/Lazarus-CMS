@@ -95,6 +95,15 @@
 - **هیچ تست واحد مستقیمی برای این فایل:** Grep نشان می‌دهد `__main__` فقط در pyproject و همین فایل است؛ پوشش رفتارش از طریق `tests/test_web.py` (create_app/start_output_app) و تست‌های نصب تمیز کارفرما انجام می‌شود — پوشش `_debug_allowed` به‌صورت مستقل صفر است.
 - **TODO / کد مرده / ناسازگاری نسخه:** یافت نشد؛ `__version__` dynamic به pyproject وصل است (pyproject خط ۷–۹ و ۲۶).
 
+### به‌روزرسانی بازبینی — بسته‌شدن WEBCLI-02 (PR #27)
+
+یافتهٔ «مسیر شبکه‌ای HTTP و cookie بدون Secure» دفتر ممیزی (بازتولید رسمی: `cookie_secure=False` در login واقعی) با **PR #27** بسته شد. تغییرات این فایل:
+
+- `_bind_gate(host, allow_insecure)` (خطوط ~۸–۲۰): هر bind خارج از loopback در boot رد می‌شود (exit 2) مگر با `--expose-insecure` برای همان اجرا؛ پیام رد، قرارداد پشتیبانی‌شده (loopback + TLS reverse proxy) را توضیح می‌دهد.
+- پرچم تازهٔ `--expose-insecure` و متن راهنمای اصلاح‌شدهٔ `--host`؛ بنر `0.0.0.0` حالا صریح می‌گوید کوکی بدون `Secure` سفر می‌کند. فایل از ۹۳ به ۱۲۷ خط رسید.
+- نیمهٔ دیگر فیکس (مهر `Secure` + HSTS روی https) در `web/app.py` است — سند همان فایل، بند ۱۶.
+- مشاهدهٔ «هیچ تست واحد مستقیمی برای این فایل» بالا اکنون نادرست است: `tests/test_transport_security.py` ماتریس `_bind_gate` و رد شدن CLI را سرتاسری (exit 2) آزمون می‌کند.
+
 ## ۸) اتصال‌ها
 
 **چه کسی این را می‌خواند/صدا می‌زند:** entry pointِ `lazarus` در pyproject.toml خط ۲۳؛ کاربر با `lazarus` یا `python -m lazarus`. هیچ تست پایتونی مستقیماً `main()` را صدا نمی‌زند (Grep در tests/: فقط ارجاع سندی).
