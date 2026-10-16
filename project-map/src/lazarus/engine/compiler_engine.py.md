@@ -259,3 +259,7 @@ docstring: «The program as a human reads it: one line per call, in order». گ�
 ## بسته‌شدن CMP-UI-001 (PR #54)
 
 هر دو لیست `frozen` (نواحی component/page و admin) به `["const:tokens", "const:ui_contract", "const:ui_primitives"]` گسترش یافتند — هر draft ساختن screen اکنون وابستگی به منیفست پکیج primitiveها را همان‌جا اعلام می‌کند که توکن‌ها و قرارداد را اعلام می‌کرد. `EMIT_UI_CONTRACT` نویسندهٔ `const:ui_primitives` است (پروفایل، `writes_const`).
+
+## بسته‌شدن CMP-INP-006 (PR #65)
+
+`_structural_gate` پیش از validate (خود validator هم روی شکل بد crash می‌کند) در `compile_blueprint`: همهٔ کانتینرهایی که کامپایلر پیمایش می‌کند با JSON Pointer گزیده می‌شوند (`/enums/0 must be an object, got str`) و هر نافرمی → `CompileError` — همان چیزی که runner نمایش می‌دهد نه traceback داخلی. lenient خطای validation را می‌بخشد، شکل شکسته را هرگز. پروب‌ها: `tests/test_cmp_inp_006.py` (۹ پروب).
