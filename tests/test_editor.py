@@ -121,13 +121,17 @@ def test_extend_refuses_a_file_that_is_not_there(ed):
 def test_a_failed_write_leaves_the_previous_bytes_whole(ed, monkeypatch):
     """
     Atomic means the old content survives a crash mid-write: the temp file is
-    the scratch space, `os.replace` is the only commit point.
+    the scratch space, the rename onto the final name is the only commit
+    point. The confined write path (EDT-PATH-002) commits through
+    _write_confined; the non-POSIX fallback still goes through atomic_write,
+    so the crash is injected at whichever point actually runs.
     """
     ed.create("a.txt", "original\n")
 
-    def explode(full, text):
+    def explode(*args, **kwargs):
         raise OSError("disk went away mid-write")
 
+    monkeypatch.setattr(editor_mod.Editor, "_write_confined", explode)
     monkeypatch.setattr(editor_mod, "atomic_write", explode)
     with pytest.raises(OSError):
         ed.overwrite("a.txt", "half\nwritten")
