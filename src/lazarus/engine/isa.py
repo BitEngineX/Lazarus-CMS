@@ -104,8 +104,19 @@ def parse_address(text: object) -> Address:
     segment, path = match.group(1), match.group(2)
     if ".." in path:
         raise ISAError(f"address may not traverse upwards: {text!r}")
-    if segment == "fs" and path.startswith("/"):
-        raise ISAError(f"fs address must be project-relative: {text!r}")
+    if segment == "fs":
+        if path.startswith("/"):
+            raise ISAError(f"fs address must be project-relative: {text!r}")
+        # ISA-PATH-004: one file, one spelling. The regex alone accepted
+        # `fs:backend//app.py` and `fs:backend/./app.py` as legal addresses
+        # while the Editor canonicalized both onto `backend/app.py` -- two
+        # addresses to the protection rules, one file on disk, and the
+        # collision surfaced late as "already exists". Only the canonical
+        # spelling parses; anything else fails the program at compile time.
+        if ("//" in path or "/./" in path or path.startswith("./")
+                or path.endswith("/.") or path.endswith("/")):
+            raise ISAError(f"fs address is not canonical (single slashes, "
+                           f"no '.' segments, no trailing slash): {text!r}")
     return Address(segment, path)
 
 
