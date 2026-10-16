@@ -61,6 +61,13 @@ def _dummy_hash() -> str:
 class Config:
     """Central configuration stored in ~/.lazarus/config.json"""
 
+    # CORE-PERSIST-003: the config carries the provider API key, the session
+    # secret_key and the password hash -- and so do its recovery artifacts
+    # (the quarantine backup, a stray temp). The same 0700/0600 policy
+    # CORE-PERSIST-001 gave memory applies here, independent of the umask.
+    _PRIVATE_DIR_MODE = 0o700
+    _PRIVATE_FILE_MODE = 0o600
+
     def __init__(self):
         self.base_dir = Path.home() / ".lazarus"
         self.config_file = self.base_dir / "config.json"
@@ -72,6 +79,7 @@ class Config:
         with self._lock:
             self.data = self._load()
             self._migrate()
+            self._harden_private_state()
 
     # ===== load / save =====
 
@@ -98,12 +106,45 @@ class Config:
 
         A corrupt config is the operator's document until proven otherwise;
         the `.broken` copy is what makes the fallback recoverable instead
-        of a silent reset."""
+        of a silent reset. CORE-PERSIST-003: `write_text` used to land the
+        backup at the umask's mercy -- 0644 with the API key and the session
+        secret inside. `atomic_write_text` builds the file 0600 in a temp
+        and carries the mode across the replace, so the predictable name is
+        private from the first moment it exists.
+        """
         try:
             backup = self.config_file.with_suffix(".json.broken")
-            backup.write_text(self.config_file.read_text("utf-8"), "utf-8")
+            atomic_write_text(
+                backup, self.config_file.read_text("utf-8"))
         except OSError:
             pass
+
+    def _harden_private_state(self):
+        """CORE-PERSIST-003: enforce the private modes on what's on disk.
+
+        The quarantine backup and any stray temp are written safely now,
+        but artifacts an older version left behind may exist with weak
+        modes -- a 0644 `.broken` or temp carries the secrets of whatever
+        config preceded the upgrade. chmod is also what fixes the
+        directory when Config, not Memory, creates it first (mkdir's mode
+        argument is masked by the umask; the explicit chmod is not).
+        Failures are tolerated: a filesystem that refuses chmod still gets
+        the creation-time 0600 from atomic_write_text.
+        """
+        try:
+            self.base_dir.mkdir(parents=True, exist_ok=True,
+                                mode=self._PRIVATE_DIR_MODE)
+            self.base_dir.chmod(self._PRIVATE_DIR_MODE)
+        except OSError:
+            pass
+        for path in [self.config_file,
+                     self.config_file.with_suffix(".json.broken"),
+                     *self.base_dir.glob("config.json.tmp*")]:
+            try:
+                if path.is_file():
+                    path.chmod(self._PRIVATE_FILE_MODE)
+            except OSError:
+                continue
 
     def _first_run_data(self):
         username = self._gen_username()
