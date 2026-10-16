@@ -48,9 +48,16 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from ..engine import sandbox
 from ..engine.profiles import LAUNCHER_FILE
+from ..engine.sandbox import SandboxPolicy
 from . import projects
-from .toolchain import Step, run_command, venv_python
+from .toolchain import BUILD_POLICY, INSTALL_POLICY, Step, run_command, venv_python
+
+# MRT-03 (slice 2): the generated site's server must stay REACHABLE -- the
+# parent's smoke check connects to its loopback listener -- so it runs with
+# the scrubbed env and rlimits but no network namespace.
+SERVE_POLICY = SandboxPolicy(allow_network=True)
 
 # Where the launcher and its pid file live inside the generated tree.
 SERVE_FILE = LAUNCHER_FILE
@@ -393,11 +400,17 @@ def import_check(src: Path, *, job=None) -> Step:
         "print('import ok')\n"
     ) % str(src)
 
+    # MRT-03 (slice 2, RUN review amendment): importing the generated app is
+    # generated-code execution too -- the same class the funnel covers. The
+    # probe gets the scrubbed env and rlimits (BUILD_POLICY: no legitimate
+    # egress from an import) exactly like every other child above.
     try:
         finished = subprocess.run(
             [interpreter, "-c", probe], cwd=str(src), capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=120,
-            stdin=subprocess.DEVNULL, shell=False)
+            stdin=subprocess.DEVNULL, shell=False,
+            env=sandbox.child_env(BUILD_POLICY),
+            preexec_fn=sandbox.preexec_for(BUILD_POLICY))
     except (OSError, subprocess.SubprocessError) as exc:
         return Step("import", False, str(exc))
 
@@ -479,7 +492,7 @@ def run_tests(src: Path, *, job=None, timeout: int = TESTS_TIMEOUT,
         code, output = run_command(
             [str(python), "-m", "pip", "install", "--disable-pip-version-check",
              "pytest"],
-            src, timeout=180, job=job)
+            src, timeout=180, job=job, policy=INSTALL_POLICY)
         if code != 0:
             return _never_ran("pytest could not be installed", unverified_ok)
 
@@ -571,6 +584,12 @@ def start(src: Path, *, job=None, host: str = "127.0.0.1",
             cwd=str(src), stdout=log, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, shell=False,
             start_new_session=True,  # outlives the request that started it
+            # MRT-03 (slice 2): the generated backend is still a sandboxed
+            # child -- rebuilt env, rlimits -- but with NO network namespace:
+            # the parent's smoke check must reach its loopback listener, so
+            # SERVE_POLICY allows networking on purpose.
+            env=sandbox.child_env(SERVE_POLICY),
+            preexec_fn=sandbox.preexec_for(SERVE_POLICY),
         )
     except OSError as exc:
         log.close()

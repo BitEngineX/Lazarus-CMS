@@ -134,7 +134,6 @@ def _map_root_to_self() -> None:
 
 def _preexec(policy: SandboxPolicy) -> None:
     """Runs in the forked, single-threaded child: isolate, then bound.
-
     Isolation only when the cached probe proved the FULL sequence works; on
     an rlimits-only host the child stays unnamespaced (spawn() refuses the
     call when the caller demanded isolation) -- that residual is flagged in
@@ -162,6 +161,19 @@ def _preexec(policy: SandboxPolicy) -> None:
                                       else hard))
         except (ValueError, OSError):
             pass
+
+
+def preexec_for(policy: SandboxPolicy):
+    """Public preexec hook for callers that drive subprocess themselves.
+
+    The wiring slice (MRT-03 2/2) runs its own ``subprocess.run``/``Popen``
+    through the same child setup ``spawn`` uses: pass this as
+    ``preexec_fn`` alongside an ``env=child_env(policy)``. Returns None on
+    platforms without fork, where subprocess refuses preexec anyway.
+    """
+    if not hasattr(os, "fork"):
+        return None
+    return lambda: _preexec(policy)
 
 
 def child_env(policy: SandboxPolicy, base: dict | None = None) -> dict:

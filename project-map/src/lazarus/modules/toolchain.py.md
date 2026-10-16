@@ -175,3 +175,7 @@ docstring (خط ۱–۳۲) فلسفه را صریح می‌گوید: خروجی 
 - تست‌ها: `tests/test_quick_mode.py` (سقف‌ها و مسیر quick)، `tests/test_fastmode_fc.py` (خط ۲۶ — hot_publish/ssr)، `tests/test_executor_gates.py` (گیت‌های publish/quick)، `tests/test_session.py` (dispatch build_depth)، `tests/test_runtime_repair.py` (فیکس 8486d8c — `failed=='ssr'`).
 
 **این چه چیزی را می‌خواند/صدا می‌زند:** `runtime` (import_check/run_tests/start/smoke_probe/status)، `repair.Repair`، `quickbuild.render_site`، `runtime_agent`، `budget.StageBudget`، `engine.editor.Editor`، `projects.read_json/write_json`؛ فرمان‌های سیستم: `python -m venv`، `pip install`، `npm install`، `npm run build` (همگی بدون shell)؛ فایل‌ها: `program.json`، `.lazarus-publish.json`، `backend/requirements.txt`، `frontend/package.json`، `frontend/dist/**`.
+
+## wiring MRT-03 (برش ۲ — PR #52، منتظر ریویو RUN)
+
+`run_command` پارامتر `policy` گرفت (پیش‌فرض `BUILD_POLICY`) و هر فرزند را با `env=sandbox.child_env(policy)` و `preexec_fn=sandbox.preexec_for(policy)` اجرا می‌کند؛ call-siteهای install (pip backend، npm install) صریحاً `INSTALL_POLICY` می‌دهند.
