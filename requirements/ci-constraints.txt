@@ -40,6 +40,8 @@ pluggy==1.7.0
 
 # -- packaging gate toolchain (TDC-05: build + check the real artifacts) --
 build==1.6.1
-packaging==25.0
+# twine 7.0.0 requires packaging>=26.1; build 1.6.1 accepts >=24.0 -- the
+# intersection is what both toolchain pins can agree on.
+packaging==26.1
 pyproject-hooks==1.3.3
 twine==7.0.0
