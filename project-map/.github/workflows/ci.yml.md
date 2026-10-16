@@ -7,10 +7,10 @@
 | مورد | مقدار |
 |---|---|
 | مسیر نسبی | `.github/workflows/ci.yml` |
-| تعداد خطوط واقعی | ۳۵ (پس از فیکس TDC-01: ۳۰ + ۵ خط کامنت سیاست XPASS) |
+| تعداد خطوط واقعی | ۹۲ (پس از TDC-04/05، تیم گیت 2026-10-16: ۳۰ → ۹۲؛ job دوم `package` + SHA pin + constraints؛ شامل ۵ خط کامنت سیاست XPASS از TDC-01) |
 | نوع فایل | GitHub Actions workflow (YAML) |
 | جایگاه در پکیج | زیرساخت CI ریپو؛ خارج از پکیج `lazarus_cms`، ولی مستقیماً `lazarus.engine.test_runner` را اجرا می‌کند |
-| خلاصهٔ یک‌خطی نقش | یک job به نام `test` روی دو نسخهٔ پایتون (3.10 و 3.12) برای هر push به main و هر PR: نصب editable با dev deps، اجرای `pytest -q` و سپس selftest آفلاین موتور (۲۲۱ چک بدون کال API) |
+| خلاصهٔ یک‌خطی نقش | دو job برای هر push به main و هر PR: (۱) `test` روی پایتون 3.10/3.12 — نصب قفل‌شده با `requirements/ci-constraints.txt`، `pytest -q`، selftest آفلاین ۲۲۱ چک؛ (۲) `package` — build واقعی sdist+wheel، `twine check --strict`، نصب wheel در venv تازه بیرون repo، دود CLI و دود resourceهای shipped (TDC-05)؛ اکشن‌های third-party به SHA پین شده‌اند (TDC-04) |
 
 ## ۲) جایگاه در معماری
 
@@ -65,21 +65,31 @@
 | ۱ | نام workflow (`CI`) | شناسایی در تب Actions |
 | ۲ | خط خالی | — (ساختار YAML) |
 | ۳–۶ | تریگرها (push:main + pull_request) | پوشش هر دو سناریوی ادغام و بازبینی |
-| ۷–۸ | خط خالی و کلید `jobs:` | آغاز تعریف jobها |
-| ۹–۱۴ | job `test`: رانر، strategy، ماتریس پایتون 3.10/3.12 | سازگاری پکیج را روی کف و سقف نسخه‌های پایتون تضمین می‌کند |
-| ۱۵–۲۰ | دو step محیطی (checkout + setup-python با کش pip) | آماده‌سازی رانر |
-| ۲۱–۲۲ | نصب `pip install -e ".[dev]"` | dev extras (pytest و ابزارها) همراه خود پکیج |
-| ۲۳–۲۹ | اجرای `pytest -q` با کامنت سیاست | دروازهٔ اول کیفیت؛ XPASS=failure (TDC-01) |
-| ۳۰–۳۳ | کامنت تاریخچهٔ selftest | توضیح چرایی step بعدی — جلوگیری از حذف آینده با پندار «تکرارِ pytest» |
-| ۳۴–۳۵ | اجرای `python -m lazarus.engine.test_runner --offline` | دروازهٔ دوم: ۲۲۱ چک آفلاین موتور؛ صفر هزینهٔ API |
+| ۱ | `name: CI` | نام نمایشی workflow |
+| ۳–۶ | کلیدهای `on` | فعال‌سازی روی push به main و هر PR |
+| ۸–۱۷ | کامنت سیاست TDC-04/05 | سند تصمیم: چرا SHA pin (۸–۱۲) و چرا job package (۱۳–۱۷) — جلوگیری از حذف آینده |
+| ۱۹ | کلید `jobs:` | آغاز تعریف jobها |
+| ۲۰–۲۵ | job `test`: رانر، strategy، ماتریس پایتون 3.10/3.12 | سازگاری پکیج را روی کف و سقف نسخه‌های پایتون تضمین می‌کند |
+| ۲۶–۳۱ | دو step محیطی — `checkout@11d5960a…` و `setup-python@a26af69b…` | TDC-04: اکشن‌ها به SHA نسخهٔ بازبینی‌شده پین‌اند (نسخه در کامنت انتهای همان خط) |
+| ۳۲–۳۳ | نصب `pip install -c requirements/ci-constraints.txt -e ".[dev]"` | dev extras + قفل دقیق نسخه‌ها (TDC-04) |
+| ۳۴–۴۰ | اجرای `pytest -q` با کامنت سیاست XPASS (۳۵–۳۹، TDC-01) | دروازهٔ اول کیفیت؛ XPASS=failure |
+| ۴۱–۴۶ | کامنت تاریخچهٔ selftest + اجرای `python -m lazarus.engine.test_runner --offline` | دروازهٔ دوم: ۲۲۱ چک آفلاین موتور؛ صفر هزینهٔ API |
+| ۴۸ | job `package` (ubuntu) | TDC-05: دروازهٔ آرتیفکت واقعی |
+| ۵۱–۵۴ | همان دو اکشن پین‌شده + python-version ثابت | هم‌سیاست با job test |
+| ۵۵–۵۶ | نصب ابزار build/twine با constraints | نسخهٔ ابزار گیت هم قفل است |
+| ۵۷–۵۸ | `python -m build` | sdist+wheel واقعی از درخت تمیز |
+| ۵۹–۶۰ | `twine check --strict dist/*` | راستی‌آزمایی متادیتا (سخت‌گیرانه) |
+| ۶۱–۶۴ | venv تازه در `/tmp` + نصب wheel با constraints | «نصب از آرتیفکت» بیرون از editable/pythonpath — کلاس خطایی که pytest نمی‌بیند |
+| ۶۵–۶۹ | دود CLI (`lazarus --version` و `--help`) از `/tmp` | entry point wheel کار می‌کند، نه فقط سورس |
+| ۷۰–۹۲ | دود resource: ۷ فایل shipped از site-packages resolve می‌شوند | package-data (قالب‌ها/فونت‌ها/skills/blankها) واقعاً در wheel هست — omission آرتیفکت دیگر نامرئی نیست |
 
 ## ۷) بازبینی سخت‌گیرانه
 
 - **خط ۲۴ vs خط ۳۰ — هم‌پوشانی عددیِ خطرناک:** کامنت خطوط ۲۵–۲۸ خودش اعتراف می‌کند عدد «221» در دو context (تعداد تست‌های pytest پایه و تعداد چک selftest) یکسان‌به‌نظر می‌رسید و سبز بودن pytest پوشش selftest را پنهان می‌کرد. در تاریخچهٔ واقعی (worklog Task 24–29) تعداد تست‌های pytest تا ۵۳۵ رشد کرد، پس الان تفکیک راحت است، اما selftest هنوز ۲۲۱ چک است و هیچ تستی تعداد چک‌های selftest را قفل نمی‌کند — یعنی اگر `test_runner --offline` در آینده بی‌صدا تعداد چک‌هایش را کم کند، CI ممکن است سبز بماند (آستانهٔ شکست selftest در خود test_runner تعریف می‌شود؛ جزئیات در مستند `test_runner.py.md`).
 - **خط ۳–۵ — push به شاخه‌های غیر main بدون CI:** push روی `agent/*` یا `review/*` workflow اجرا نمی‌کند (فقط PRها اجرا می‌شوند)؛ عادت کاری تیم «دروازه روی شاخهٔ عامل» را پوشش نمی‌دهد و به باز کردن PR وابسته است.
 - **خط ۱۴ — نبود 3.11 (و 3.13) در ماتریس:** این نسخه‌ها تست نمی‌شوند؛ کاربر نهایی روی آن‌ها پوشش CI ندارد. (ریسک کم، ثبت شدنی)
-- **نبود lint/type-check/بیلد wheel در CI:** workflow فقط تست است؛ هیچ `ruff/flake8/mypy` و هیچ `python -m build` ندارد — خطای بسته‌بندی فقط در چرخهٔ انتشار کشف می‌شود. (بدهی فنی)
-- **خط ۲۲ — نصب editable به‌جای wheel:** CI هرگز «نصب از آرتیفکت» را نمی‌آزماید؛ خطای include/exclude فایل‌های داده (مثل prompts) در CI دیده نمی‌شود.
+- **~~نبود بیلد wheel در CI~~ — بسته شد (TDC-05، تیم گیت):** job `package` اضافه شد (build + twine check --strict + نصب wheel تازه بیرون repo + دود CLI/resource). lint/type-check همچنان نیست (بدهی جدا، خارج از دامنهٔ TDC-05).
+- **~~نصب editable به‌جای wheel~~ — بسته شد (TDC-05، تیم گیت):** job `package` اکنون wheel واقعی را در venv تازه بیرون repo نصب و از همان CLI و resourceها را می‌سنجد (۷ فایل shipped)؛ گیت ساختاری در `tests/test_packaging_gate.py` قفل شده است.
 - **TODO/FIXME/کد مرده/نشتی امنیتی:** در خود فایل یافت نشد (secrets هم مصرف نمی‌کند).
 
 ## ۸) اتصال‌ها
