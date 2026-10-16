@@ -247,3 +247,7 @@ Docstring (۱۵–۱۹) قانون بنیادی را از معماری load/stor
 ## بسته‌شدن CMP-UI-001 (PR #54)
 
 `CONST_OWNER` صاحب سوم گرفت: `const:ui_primitives` → `EMIT_UI_CONTRACT` (تک‌نویسنده در سطح ISA). دو ثابت تازه `UI_PACKAGE_PREFIX = "frontend/src/ui/"` و `UI_CONTRACT_WRITER_OP`؛ در `check_protection` هر نوشتن fs داخل پیشوند (جز همان op) تخلف است — «primitives engine-authoredاند و هیچ instruction حق بازنویسی‌شان را ندارد». هم‌راستایی با پروفایل با پروب `tests/test_cmp_ui_001.py` قفل شده است.
+
+## بسته‌شدن ISA-PATH-004 (PR #64)
+
+`parse_address` فقط spellings کانونیک fs را می‌پذیرد: `//`، قطعات `.`، و slash انتهایی → `ISAError` در زمان کامپایل (نه «already exists» دیرهنگام در build). فرم‌های غیرکانونیک که قبلاً قانونی شمرده می‌شدند در برابر Editor دو address به نظر می‌رسیدند ولی یک فایل بودند — protection اکنون یک spelling برای هر فایل می‌بیند. پروب‌ها: `tests/test_isa_path_004.py` (۹ پروب).
