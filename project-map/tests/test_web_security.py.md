@@ -1,6 +1,7 @@
 # مستند کامل فایل `tests/test_web_security.py`
 
 > تولیدشده در بازبینی عمیق ۴-عاملی LAZARUS · commit 00c699e · tag v5.13.3 · 2026-10-16
+> **بازبینی TDC-01 (تیم گیت QA):** مارکر `xfail(strict=False)` قفل ۴ حذف شد، پاس خلأوار بسته شد و قفل زنده و جهش‌اثبات است — سندهای ۵.۵ و ۷ به‌روز شده‌اند.
 
 ## ۱) شناسنامه
 
@@ -23,7 +24,7 @@ docstring فایل (خطوط ۱–۱۷) صریحاً بیان می‌کند: چ�
 
 | واردشده | از کجا | دقیقاً برای چه |
 |---|---|---|
-| `pytest` | کتابخانهٔ pytest (خط ۱۸) | فقط `pytest.mark.xfail` (خط ۱۰۲)؛ fixtureها با نام استدلال می‌شوند |
+| `pytest` | کتابخانهٔ pytest (خط ۱۸) | **حذف شد در فیکس TDC-01** — تنها مصرفش `pytest.mark.xfail` قفل ۴ بود؛ پس از حذف مارکر، import مرده می‌شد و برداشته شد |
 | `Config` | `lazarus.core.config` (خط ۲۰) | بازخوانی دیسکیِ اثر POSTها: `data["build_depth"]` (۱۳۳)، `data.get("models")` (۱۷۷)، `data["username"]` (۱۸۹) |
 | `_csrf_of`, `_login`, `_post_json` | `tests/test_web.py` (خط ۲۴، با `# noqa: F401`) | helperهای مشترک: ضرب سشن CSRF، لاگین فرمی، POST JSON با هدر `X-CSRF-Token` (`_csrf_of`/`_login` مستقیم صدا زده نمی‌شوند جز در `_login`ِ درون fixture؛ import برای fixtureها لازم است) |
 | `app_ctx`, `auth_client`, `client` | `tests/test_web.py` (خط ۲۵) | fixtureها: `app_ctx` → `(app, cfg, password)` با `Path.home`→`tmp_path`؛ `auth_client` → تست‌کلاینتِ لاگین‌شده با `csrf_token` الصاقی؛ `client` → تست‌کلاینت ناشناس |
@@ -74,9 +75,7 @@ docstring فایل (خطوط ۱–۱۷) صریحاً بیان می‌کند: چ�
 
 | نام (خط) | سناریو | گام‌ها | assertهای کلیدی | چه قراردادی قفل می‌شود |
 |---|---|---|---|---|
-| `test_active_key_never_sent_to_attacker_url` (۱۰۶) | `/api/test-model` نباید کلید فعال را به origin انتخابی فراخوان بفرستد | `cfg.data["api"].update(url="https://ok.example/v1", key="sk-active-secret", model="model-ok")` + `cfg.save()`؛ `monkeypatch` روی `web_app.requests.post` با `fake_post` که url/auth دیده‌شده را در `seen` ضبط می‌کند؛ سپس `_post_json(auth_client, "/api/test-model", {"api_url": "http://attacker.example/v1"})` — بدون `api_key` در payload تا مسیر fallback کلید فعال رخ دهد | `"attacker.example" not in seen.get("url","")`؛ `"sk-active-secret" not in (seen.get("auth") or "")` | قرارداد C1-2/issue #8 (T1.2): مقصدِ کلید فعال کنترل‌شده باشد. **وضعیت صادقانه:** با `@pytest.mark.xfail(strict=False)` (۱۰۲–۱۰۵) چون تا ادغام T1.2 این قفل عملاً قرمز است؛ non-strict یعنی CI سبز می‌ماند، لحظهٔ ورود فیکس XPASS می‌شود و عامل D مارکر را در همان PR حذف می‌کند — «قفل از آن پس زنده است» (کامنت ۹۵–۱۰۰) |
-
-تزئین‌گر (۱۰۲–۱۰۵): `xfail(reason="C1-2 / issue #8 (T1.2): ...", strict=False)`.
+| `test_active_key_never_sent_to_attacker_url` (۱۰۲) | `/api/test-model` نباید کلید فعال را به origin انتخابی فراخوان بفرستد | `cfg.data["api"].update(url="https://ok.example/v1", key="sk-active-secret", model="model-ok")` + `cfg.save()`؛ `monkeypatch` روی `web_app.requests.post` با `fake_post` که url/auth دیده‌شده را در `seen` ضبط می‌کند؛ سپس `_post_json(auth_client, "/api/test-model", {"api_url": "http://attacker.example/v1"})` — بدون `api_key` در payload تا مسیر fallback کلید فعال رخ دهد | `status_code == 200`؛ `get_json()["ok"] is False` (ردِ صریح گارد، نه 404 بی‌صدا)؛ `seen == {}` (هیچ URL و هدر Authorization بیرون نرفته) | قرارداد C1-2/issue #8 (T1.2): مقصدِ کلید فعال کنترل‌شده باشد. **وضعیت پس از TDC-01 (تیم گیت):** مارکر `xfail(strict=False)` (قبلاً ۱۰۲–۱۰۵) حذف شد — قفل از XPASSِ بی‌اثر با exit صفر به آزمون عادی اجباری تبدیل شد؛ حفرهٔ پاس خلأوار (روت حذف/رینیم‌شده → `seen` خالی → سبز بی‌معنا) با assert روی خود پاسخ بسته شد؛ جهش‌اثبات: `error = None` به‌جای `_key_destination_error` → قرمز در assert `ok is False`؛ revert → سبز |
 
 ### ۵.۶ تست‌ها — پوشش پنج روتهٔ بی‌تست (خطوط ۱۲۸–۲۱۰)
 
@@ -107,7 +106,7 @@ docstring فایل (خطوط ۱–۱۷) صریحاً بیان می‌کند: چ�
 | خطوط | چه چیزی هست | چرا لازم است |
 |---|---|---|
 | ۱–۱۷ | docstring ماژول | قرارداد فایل: چهار قفل + داستان جهش (mutation-proven در zone-4-crosscheck) + فهرست پوشش پنج روت |
-| ۱۸ | `import pytest` | برای `xfail` |
+| ۱۸ | — | import `pytest` در فیکس TDC-01 حذف شد (تنها مصرفش مارکر قفل ۴ بود) |
 | ۲۰ | import `Config` | راستی‌آزمایی ماندگاری دیسکی در سه تست roundtrip |
 | ۲۲–۲۵ | import هارنس از `test_web` با `# noqa: F401` | قرض‌گرفتن fixture/helper مشترک — الگوی تأمین fixture بین ماژول‌های تست |
 | ۲۷ | `import lazarus.web.app as web_app` | هدف monkeypatch خروجی HTTP (`web_app.requests`) |
@@ -120,9 +119,8 @@ docstring فایل (خطوط ۱–۱۷) صریحاً بیان می‌کند: چ�
 | ۶۶–۷۶ | تست فلگ کوکی | قفل ۲ + rationale مرز اعتماد C1-2 در docstring درون‌تابعی (۶۷–۷۱) |
 | ۷۹ | بنر قفل ۳ | — |
 | ۸۱–۹۲ | تست لیمیت چت | قفل ۳: 200×10 سپس 429 + status=error |
-| ۹۵–۱۰۰ | بنر + کامنت‌های قفل ۴ | وضعیت xfail و پروتکل حذف مارکر در PR تی‌وان‌تو |
-| ۱۰۲–۱۰۵ | دکوراتور `xfail(strict=False)` | قفل ۴ فعلاً خفته؛ reason دقیق issue #8 |
-| ۱۰۶–۱۲۵ | تست کلید فعال | قفل ۴: آلوده‌نشدن مقصد/هدر Authorization |
+| ۹۵–۱۰۰ | بنر + کامنت‌های قفل ۴ | وضعیت پس از TDC-01: مارکر منقضی حذف شد، قفل زنده است و ممنوعیت جهانی مارکر در `tests/test_qa_gates.py` نگهبانی می‌شود |
+| ۱۰۲–۱۲۵ | تست کلید فعال (بدون تزئین‌گر) | قفل ۴: ردِ صریح گارد (`ok is False`، 200) + آلوده‌نشدن مقصد/هدر (`seen == {}`) — جهش‌اثبات روی سه محور: تضعیف گارد → قرمز، حذف روت → 404 → قرمز، شکست auth → قرمز |
 | ۱۲۸ | بنر پوشش پنج روت | — |
 | ۱۳۰–۱۳۳ | تست save-depth roundtrip | پوشش + ماندگاری |
 | ۱۳۶–۱۳۸ | تست save-depth رد مقدار | اعتبارسنجی |
@@ -139,8 +137,8 @@ docstring فایل (خطوط ۱–۱۷) صریحاً بیان می‌کند: چ�
 
 ## ۷) بازبینی سخت‌گیرانه
 
-1. **خط ۱۲۲–۱۲۴ (حفرهٔ عبور خلأ):** در `test_active_key_never_sent_to_attacker_url` هیچ status/ok از پاسخ `_post_json` بررسی نمی‌شود؛ اگر روت `/api/test-model` حذف یا rename شود (۴۰4)، `fake_post` هرگز صدا نمی‌خورد و `seen` خالی می‌ماند — `seen.get("url","")` و `(seen.get("auth") or "")` هر دو assert را خلأوار سبز می‌کنند. قفل ۴ در حالت «روت حذف‌شده» هم خفته می‌ماند؛ یک `assert seen` آن را می‌بست.
-2. **خطوط ۱۰۲–۱۰۵ (ریسک فرآیندی xfail):** `strict=False` یعنی XPASS هم قرمز نمی‌کند؛ حذف مارکر به «یادآوری دستی عامل D در PR تی‌وان‌تو» گره خورده (کامنت ۹۹–۱۰۰). اگر T1.2 با متن دیگری بیاید و مارکر جا بماند، قفل برای همیشه خفته می‌ماند و هیچ سیگنالی نمی‌دهد — بدهی فرآیندی مستند اما اتومات نشده.
+1. **خط ۱۲۲–۱۲۴ (حفرهٔ عبور خلأ):** در `test_active_key_never_sent_to_attacker_url` هیچ status/ok از پاسخ `_post_json` بررسی نمی‌شد؛ اگر روت `/api/test-model` حذف یا rename شود (۴۰4)، `fake_post` هرگز صدا نمی‌خورد و `seen` خالی می‌ماند — assertها خلأوار سبز می‌شدند. **✅ بسته‌شده در فیکس TDC-01 (تیم گیت):** اکنون `status_code == 200` + `ok is False` + `seen == {}` پین است؛ سه محور جهش (تضعیف گارد/حذف روت/شکست auth) همه قرمز می‌شوند.
+2. **خطوط ۱۰۲–۱۰۵ (ریسک فرآیندی xfail):** `strict=False` یعنی XPASS هم قرمز نمی‌شد؛ حذف مارکر به «یادآوری دستی عامل D» گره خورده بود — بدهی فرآیندی مستند اما اتومات‌نشده. **✅ بسته‌شده در فیکس TDC-01 (تیم گیت، یافتهٔ ممیزی TDC-01):** مارکر حذف شد؛ سیاست `xfail_strict = true` در pyproject (XPASS=شکست) و نگهبان `tests/test_qa_gates.py` (صفر مارکر در tests/ و src/) بازگشت این حالت را ناممکن می‌کنند.
 3. **خط ۵۷–۶۱ (پوشش ناقصِ ادعای docstring):** docstring می‌گوید «Login/setup are public but state-changing» اما تست فقط `/admin/login` را می‌زند؛ `/admin/setup` هیچ تست HTTPی در کل سوت ندارد (تنها اشارهٔ متنی همین خط ۵۸ در کل tests/). شاخهٔ setup از `PUBLIC_POST_ROUTES` عملاً قفل نشده.
 4. **خط ۸۷–۹۱ (وابستگی پنهان به سرعت حلقه):** ده POST متوالی با فرض «رفیل توکن در بازهٔ حلقه بی‌اثر است» سبز می‌ماند؛ روی CI بسیار کند `CHAT_RATE=10/60` در حلقهٔ طولانی می‌تواند توکن ۱۱ام را رفل کند و 429 نشود (flake نظری، عملاً نامحتمل). همچنین لیمیت بر کلید `client_ip()` است؛ اگر config `trust_proxy` روی محیط تست روشن شود و XFF متفاوت باشد، مسیر کلید فرق می‌کند — فعلاً پیش‌فرض خاموش است.
 5. **خط ۱۶۴–۱۶۷ (تقارن ناقص):** فقط حالت «کلید غایب» تست شده؛ حالت متقارن «url غایب» برای fetch-models قفل نیست (برخلاف گیت‌های مشابه).

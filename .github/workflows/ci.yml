@@ -21,6 +21,11 @@ jobs:
       - name: Install package with dev deps
         run: pip install -e ".[dev]"
       - name: Run test suite
+        # XPASS policy (audit finding TDC-01): xfail_strict=true in
+        # pyproject makes an unexpected pass a failure, so a regression
+        # lock can never decay back into a fail-open marker.
+        # tests/test_qa_gates.py additionally keeps the repo at zero
+        # xfail markers.
         run: pytest -q
       # The engine's own offline harness (221 checks over parsing,
       # checkpointing, gates and prompt rendering) used to run only when

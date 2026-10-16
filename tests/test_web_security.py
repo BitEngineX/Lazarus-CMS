@@ -10,13 +10,13 @@ Locks:
   2. the session cookie ships HttpOnly + SameSite=Lax on the wire
   3. the 11th chat message inside the burst window is 429
   4. the active API key never travels to an attacker-chosen URL
-     (xfail until T1.2 / issue #8 lands the fix -- see that test)
+     (live since T1.2; the stale non-strict marker that kept it fail-open
+     is gone -- audit TDC-01 -- and the global marker ban is enforced by
+     tests/test_qa_gates.py)
 
 Coverage: /api/save-depth /api/stats /api/fetch-models /api/remove-model
 /api/save-username -- happy path, one rejection each, and 401 for anonymous.
 """
-import pytest
-
 from lazarus.core.config import Config
 
 # The helpers and fixtures are the suite's shared web harness: minting the
@@ -93,16 +93,12 @@ def test_chat_11th_message_inside_window_is_429(auth_client):
 
 
 # ===== lock 4: the active key must not leave for a chosen URL =====
-# C1-2 (issue #8, T1.2 / agent D) fixes /api/test-model so the active key is
-# never forwarded to a caller-supplied URL. Until that fix merges, the honest
-# state of the suite is "this lock fails": non-strict xfail keeps CI green,
-# shows up as XPASS the moment T1.2 lands, and D removes the marker in that
-# same PR -- the lock is live from then on.
+# T1.2 (issue #8, PR #25) landed the destination guard (`_key_destination_error`,
+# app.py:1000) long ago, but this lock slept on under a stale xfail marker:
+# it XPASSed with exit 0, so CI could never notice the defence regressing --
+# audit finding TDC-01 (fail-open regression control). The marker is gone and
+# the lock is live: removing or weakening the guard turns this test red.
 
-@pytest.mark.xfail(
-    reason="C1-2 / issue #8 (T1.2): test-model currently forwards the active "
-           "key to any caller-supplied URL. Lock activates when T1.2 merges.",
-    strict=False)
 def test_active_key_never_sent_to_attacker_url(auth_client, app_ctx, monkeypatch):
     _, cfg, _ = app_ctx
     cfg.data["api"].update(url="https://ok.example/v1", key="sk-active-secret",
@@ -117,12 +113,16 @@ def test_active_key_never_sent_to_attacker_url(auth_client, app_ctx, monkeypatch
         return _FakeResponse({"choices": [{"message": {"content": "ok"}}]})
 
     monkeypatch.setattr(web_app.requests, "post", fake_post)
-    # No api_key in the payload: today the route falls back to the active key
-    # and posts it straight to the attacker-chosen origin.
-    _post_json(auth_client, "/api/test-model",
-               {"api_url": "http://attacker.example/v1"})
-    assert "attacker.example" not in seen.get("url", "")
-    assert "sk-active-secret" not in (seen.get("auth") or "")
+    # No api_key in the payload: the route falls back to the active key, so
+    # this is exactly the exfil scenario WEBCLI-01/TDC-01 describe.
+    r = _post_json(auth_client, "/api/test-model",
+                   {"api_url": "http://attacker.example/v1"})
+    # The answer itself is pinned, not just the spy: a deleted/renamed route
+    # (404) or a broken auth gate must fail loudly instead of passing
+    # vacuously through an empty `seen` (the hole the project-map flagged).
+    assert r.status_code == 200
+    assert r.get_json()["ok"] is False  # the destination guard refused
+    assert seen == {}  # nothing -- URL nor Authorization -- left the process
 
 
 # ===== coverage: the five routes that had no test at all =====
