@@ -129,6 +129,15 @@ def _vet_relative(path: str) -> str:
 # (~160 journal entries) plus headroom, so a full rollback still works.
 BACKUP_KEEP = 200
 
+# EDT-SCALE-005: the journal itself is a bounded resource. The audit caught
+# it at 251 entries / 31KB with the whole file rewritten per record --
+# unbounded growth, quadratic accumulated I/O. Entries beyond the undo
+# window are dead weight (their backups are already pruned), so the journal
+# keeps at most twice the window: every backup an undo can reach still has
+# its entry, and the per-record rewrite writes a bounded file whatever the
+# build's length.
+JOURNAL_MAX_ENTRIES = 2 * BACKUP_KEEP
+
 
 class Editor:
     """
@@ -144,6 +153,10 @@ class Editor:
     def __init__(self, root: str, *, journal: bool = True) -> None:
         self.root = os.path.abspath(os.path.expanduser(root))
         self._journal_on = journal
+        # EDT-SCALE-005: how many entries the cap has dropped from the front
+        # of the journal. mark()/revert_to() speak in ABSOLUTE entry counts,
+        # so the offset keeps savepoints meaningful across trims.
+        self._journal_offset = 0
         self._state_dir = os.path.join(self.root, ".lazarus")
         self._journal_path = os.path.join(self._state_dir, JOURNAL_NAME)
         self._backup_dir = os.path.join(self._state_dir, "backups")
@@ -413,9 +426,18 @@ class Editor:
             return
         self._entries.append({"op": op, "path": path, "backup": backup,
                               "at": _stamp()})
+        # EDT-SCALE-005: the journal is capped -- oldest entries leave first
+        # (their backups are already pruned), and the offset keeps absolute
+        # savepoints meaningful.
+        dropped = len(self._entries) - JOURNAL_MAX_ENTRIES
+        if dropped > 0:
+            self._journal_offset += dropped
+            self._entries = self._entries[dropped:]
         os.makedirs(self._state_dir, exist_ok=True)
         atomic_write(self._journal_path,
-                      json.dumps({"root": self.root, "entries": self._entries},
+                      json.dumps({"root": self.root,
+                                  "offset": self._journal_offset,
+                                  "entries": self._entries},
                                  indent=2, ensure_ascii=False))
         self._prune_backups()
 
@@ -642,18 +664,23 @@ class Editor:
 
         This is also what a CHECKPOINT is on disk: mark at the barrier, and if
         anything before the next one fails its checks, revert to it.
+
+        The value is ABSOLUTE (EDT-SCALE-005): trimmed entries count too, via
+        the journal offset, so a savepoint survives the cap trimming the list
+        in front of it.
         """
-        return len(self._entries)
+        return self._journal_offset + len(self._entries)
 
     def revert_to(self, mark: int) -> list[str]:
-        """Undo every mutation made since `mark`."""
+        """Undo every mutation made since `mark` (absolute, see `mark`)."""
         if mark < 0:
             raise EditorError(f"not a savepoint: {mark}")
-        if mark > len(self._entries):
+        now = self._journal_offset + len(self._entries)
+        if mark > now:
             raise EditorError(
-                f"savepoint {mark} is ahead of the journal ({len(self._entries)} "
+                f"savepoint {mark} is ahead of the journal ({now} "
                 f"entries); it belongs to a build that was already rolled back")
-        return self.undo(len(self._entries) - mark)
+        return self.undo(now - mark)
 
     def _reverse(self, entry: dict) -> None:
         backup = entry.get("backup")
