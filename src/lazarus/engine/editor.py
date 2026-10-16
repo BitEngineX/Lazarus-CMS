@@ -349,14 +349,64 @@ class Editor:
         try:
             with open(self._journal_path, "r", encoding="utf-8") as handle:
                 data = json.load(handle)
-            self._entries = data.get("entries") or []
         except (OSError, ValueError):
-            # A corrupt journal must not stop the build, but it must not be
-            # silently trusted either: rolling back from half a record could
-            # restore one file and drop another. Start a fresh one and say so.
+            data = None
+        if not self._journal_is_trustworthy(data):
+            # EDT-JRN-003: a journal that was written for another root --
+            # or that is not the shape this editor writes -- must never be
+            # replayed here: the audit's repro deleted a legitimate
+            # victim.txt by undoing a foreign project's entry. Quarantine
+            # the file for inspection, then start fresh and say why.
+            self._quarantine_journal()
+            reason = ("previous journal was unreadable"
+                      if data is None else
+                      "previous journal was written for another root or "
+                      "has an unrecognized shape")
             self._entries = [{"op": "journal_reset", "path": "",
                               "backup": None, "at": _stamp(),
-                              "note": "previous journal was unreadable"}]
+                              "note": reason}]
+            return
+        self._entries = data.get("entries") or []
+
+    def _journal_is_trustworthy(self, data) -> bool:
+        """
+        The strict shape a replayable journal must have (EDT-JRN-003).
+
+        An object whose `root` is this project (compared by realpath, so a
+        moved-but-same project still matches) and whose entries are all
+        dicts carrying a string `op` and a string `path`. Anything else --
+        a list, a foreign root, an entry that is not an entry -- is not a
+        ledger this editor may execute against this tree.
+        """
+        if not isinstance(data, dict):
+            return False
+        recorded = data.get("root")
+        if not isinstance(recorded, str) or not recorded:
+            return False
+        try:
+            if os.path.realpath(recorded) != os.path.realpath(self.root):
+                return False
+        except OSError:
+            return False
+        entries = data.get("entries")
+        if not isinstance(entries, list):
+            return False
+        for entry in entries:
+            if not isinstance(entry, dict):
+                return False
+            if not isinstance(entry.get("op"), str) \
+                    or not isinstance(entry.get("path"), str):
+                return False
+        return True
+
+    def _quarantine_journal(self) -> None:
+        """Move the rejected journal aside, keeping it for inspection."""
+        try:
+            stamp = _stamp().replace(" ", "_").replace(":", "")
+            os.replace(self._journal_path, os.path.join(
+                self._state_dir, f"editor_journal.json.rejected-{stamp}"))
+        except OSError:
+            pass  # a journal we cannot even move is one we will overwrite
 
     def _record(self, op: str, path: str, backup: str | None) -> None:
         if not self._journal_on:
