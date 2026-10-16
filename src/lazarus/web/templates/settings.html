@@ -158,7 +158,12 @@ function changePassword(){
     if(n.length<8){setStatus(st,'Password must be at least 8 characters','error');return;}
     fetch('/api/save-password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({old_password:o,new_password:n})}).then(r=>r.json()).then(d=>{
         setStatus(st,d.ok?'Password updated':(d.error||'Error'),d.ok?'success':'error');
-        if(d.ok){document.getElementById('old_pass').value='';document.getElementById('new_pass').value='';document.getElementById('new_pass2').value='';}
+        if(d.ok){document.getElementById('old_pass').value='';document.getElementById('new_pass').value='';document.getElementById('new_pass2').value='';
+            /* WEBCLI-05: the credential change rotated the session, so the
+               token this page was rendered with is dead. The response carries
+               the fresh one; the fetch wrapper re-reads this meta per call. */
+            const m=document.querySelector('meta[name="csrf-token"]');
+            if(m&&d.csrf_token)m.content=d.csrf_token;}
     });
 }
 function changeUsername(){
@@ -167,7 +172,10 @@ function changeUsername(){
     if(u.length<2){setStatus(st,'Username must be at least 2 characters','error');return;}
     fetch('/api/save-username',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p,new_username:u})}).then(r=>r.json()).then(d=>{
         setStatus(st,d.ok?'Username updated':(d.error||'Error'),d.ok?'success':'error');
-        if(d.ok)document.getElementById('new_user').value='';
+        if(d.ok){document.getElementById('new_user').value='';
+            /* WEBCLI-05: adopt the rotated session's fresh CSRF token. */
+            const m=document.querySelector('meta[name="csrf-token"]');
+            if(m&&d.csrf_token)m.content=d.csrf_token;}
     });
 }
 </script>

@@ -684,6 +684,10 @@ def create_app():
     CSRF_FIELD = "csrf_token"
     CSRF_HEADER = "X-CSRF-Token"
     PUBLIC_POST_ROUTES = ("/admin/login", "/admin/setup")
+    # WEBCLI-05: the session key holding the credential epoch a session was
+    # minted under. A mismatch with the config's current epoch is a dead
+    # session -- the revocation path of every password/username change.
+    SESSION_EPOCH = "epoch"
 
     def _csrf_token() -> str:
         token = session.get(CSRF_FIELD)
@@ -691,6 +695,20 @@ def create_app():
             token = secrets.token_urlsafe(32)
             session[CSRF_FIELD] = token
         return token
+
+    @app.before_request
+    def revoke_stale_sessions():
+        """
+        WEBCLI-05: a session minted under an older credential epoch is dead.
+
+        Password and username changes bump the epoch; every session that
+        did not go through the change -- including a stolen-cookie replay --
+        lands here and is cleared before any route or CSRF check sees it.
+        Runs before `csrf_protect` so the revocation decides first.
+        """
+        if session.get("logged_in") and \
+                session.get(SESSION_EPOCH) != cfg().credential_epoch():
+            session.clear()
 
     @app.before_request
     def csrf_protect():
@@ -731,7 +749,30 @@ def create_app():
         return request.remote_addr or "unknown"
 
     def require_login():
-        return bool(session.get("logged_in"))
+        # WEBCLI-05: the epoch check is depth behind `revoke_stale_sessions`
+        # (which clears the session first); kept so the denial holds even for
+        # a caller that somehow reached a route with a stale session.
+        return bool(session.get("logged_in")) and \
+            session.get(SESSION_EPOCH) == cfg().credential_epoch()
+
+    def _rotate_credentials(config):
+        """
+        WEBCLI-05: revoke every OTHER session after a credential change.
+
+        Three layers, strongest first: the session signer is re-keyed, so
+        every cookie signed with the old key fails its signature outright;
+        the credential epoch is bumped, so a replayed old cookie is cleared
+        by `revoke_stale_sessions` even if a signature were somehow valid;
+        and this client's own session is re-minted from scratch -- new
+        cookie, new CSRF token -- which the route returns so the page can
+        adopt the fresh token.
+        """
+        epoch = config.bump_credential_epoch()
+        app.secret_key = config.rotate_secret_key()
+        session.clear()
+        session["logged_in"] = True
+        session["user"] = config.data["username"]
+        session[SESSION_EPOCH] = epoch
 
     # The chat page loads its history on open, so every visible line has to be
     # recorded somewhere. The demo did it inside its pipeline; the session
@@ -891,6 +932,9 @@ def create_app():
             config.complete_setup(new_user, new_pass)
             session["logged_in"] = True
             session["user"] = new_user
+            # WEBCLI-05: stamp the epoch the new credentials define, so the
+            # session this setup mints is the epoch's first valid one.
+            session[SESSION_EPOCH] = config.credential_epoch()
             return redirect(url_for("admin"))
 
         return render_template("setup.html", error=None, success=False)
@@ -914,6 +958,8 @@ def create_app():
                 guard.reset(ip)
                 session["logged_in"] = True
                 session["user"] = config.data["username"]
+                # WEBCLI-05: a session is only as old as its credentials.
+                session[SESSION_EPOCH] = config.credential_epoch()
                 return redirect(url_for("admin"))
             guard.record(ip)
             return render_template("login.html", error="نام کاربری یا پسورد اشتباه است")
@@ -1189,7 +1235,11 @@ def create_app():
         if len(new_pass) < 8:
             return jsonify({"error": "پسورد حداقل ۸ کاراکتر"})
         config.set_password(new_pass)
-        return jsonify({"ok": True})
+        # WEBCLI-05: the credential changed, so every session that knew the
+        # old one -- a stolen cookie included -- is revoked, and this client
+        # is re-minted. The page gets the fresh CSRF token to adopt.
+        _rotate_credentials(config)
+        return jsonify({"ok": True, "csrf_token": _csrf_token()})
 
     @app.route("/api/save-username", methods=["POST"])
     def api_save_username():
@@ -1204,8 +1254,10 @@ def create_app():
             return jsonify({"error": "یوزرنیم حداقل ۲ کاراکتر"})
         config.data["username"] = new_user
         config.save()
-        session["user"] = new_user
-        return jsonify({"ok": True})
+        # WEBCLI-05: same revocation path as a password change -- a username
+        # is half the credential, and the sessions that knew it must die.
+        _rotate_credentials(config)
+        return jsonify({"ok": True, "csrf_token": _csrf_token()})
 
     @app.route("/api/save-api", methods=["POST"])
     def api_save_api():
