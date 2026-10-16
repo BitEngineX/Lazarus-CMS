@@ -1,5 +1,10 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+# setuptools >= 77 implements PEP 639 (SPDX `license` expression + `license-files`).
+# The old table form `license = { text = "MIT" }` is deprecated by setuptools
+# with a removal deadline inside 2027 (TDC-04); pinning the floor here keeps
+# every isolated build (pip, `python -m build`, CI) on a backend that accepts
+# the SPDX form on every supported Python (setuptools 77 needs Python >= 3.9).
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -10,7 +15,10 @@ dynamic = ["version"]
 description = "AI-Powered CMS that builds websites from a chat prompt"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+# PEP 639: the license file ships with the metadata instead of being a table
+# entry setuptools has deprecated (TDC-04 migration, 2027 setuptools deadline).
+license-files = ["LICENSE"]
 dependencies = [
     "flask>=3.0",
     "requests>=2.31",
