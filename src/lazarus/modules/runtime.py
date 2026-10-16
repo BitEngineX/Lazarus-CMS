@@ -401,21 +401,13 @@ def import_check(src: Path, *, job=None) -> Step:
     ) % str(src)
 
     # MRT-03 (slice 2, RUN review amendment): importing the generated app is
-    # generated-code execution too -- the same class the funnel covers. The
-    # probe gets the scrubbed env and rlimits (BUILD_POLICY: no legitimate
-    # egress from an import) exactly like every other child above.
-    try:
-        finished = subprocess.run(
-            [interpreter, "-c", probe], cwd=str(src), capture_output=True,
-            text=True, encoding="utf-8", errors="replace", timeout=120,
-            stdin=subprocess.DEVNULL, shell=False,
-            env=sandbox.child_env(BUILD_POLICY),
-            preexec_fn=sandbox.preexec_for(BUILD_POLICY))
-    except (OSError, subprocess.SubprocessError) as exc:
-        return Step("import", False, str(exc))
-
-    output = ((finished.stdout or "") + (finished.stderr or "")).strip()
-    if finished.returncode != 0:
+    # generated-code execution too -- the same class the funnel covers.
+    # MRT-04: the probe itself now flows through the one funnel, so its
+    # timeout also tears down the whole process group (a generated app whose
+    # import spawns children no longer leaves them behind), keeping the
+    # BUILD_POLICY sandbox this probe has had since the wiring amendment.
+    code, output = run_command([interpreter, "-c", probe], src, timeout=120)
+    if code != 0:
         if job is not None:
             job.log(f"  the backend does not import:\n{output[-1200:]}")
         return Step("import", False, output[-_OUTPUT_TAIL:])

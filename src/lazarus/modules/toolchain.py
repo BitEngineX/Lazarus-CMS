@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -141,28 +142,88 @@ def run_command(argv: list[str], cwd, *, timeout: int, job=None,
     and network namespaces where the policy refuses egress and the host can
     provide them. Install-type callers pass INSTALL_POLICY; the default is
     the stricter BUILD_POLICY.
+
+    MRT-04: the child gets its own session (POSIX setsid), so a timeout can
+    signal the WHOLE process group -- `subprocess.run`'s timeout kills only
+    the direct child, and the descendants (npm lifecycles, pip hooks, a
+    pytest run that starts a server) survived as orphans holding the build
+    directory. Now: SIGTERM to the group, a short grace window, SIGKILL.
     """
     active = policy or BUILD_POLICY
     _log(job, f"$ {' '.join(argv)}   (in {cwd})")
     try:
-        finished = subprocess.run(
-            argv, cwd=str(cwd), capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=timeout, shell=False,
+        proc = subprocess.Popen(
+            argv, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", shell=False,
             # Some npm and pip subcommands wait on stdin when they detect a
             # terminal. There is no one to answer here, so give them EOF.
             stdin=subprocess.DEVNULL,
             env=sandbox.child_env(active),
             preexec_fn=sandbox.preexec_for(active),
+            # MRT-04: one session per build command -- the handle the
+            # timeout kills through. (POSIX only; Windows has no group.)
+            start_new_session=(os.name == "posix"),
         )
     except FileNotFoundError:
         return 127, f"{argv[0]} is not installed or not on PATH"
-    except subprocess.TimeoutExpired:
-        return 124, f"timed out after {timeout}s"
     except OSError as exc:
         return 1, str(exc)
 
-    output = ((finished.stdout or "") + (finished.stderr or "")).strip()
-    return finished.returncode, output[-_OUTPUT_TAIL:]
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        stdout, stderr = proc.communicate()
+        return 124, f"timed out after {timeout}s"
+    except OSError as exc:
+        _kill_group(proc)
+        proc.communicate()
+        return 1, str(exc)
+
+    output = ((stdout or "") + (stderr or "")).strip()
+    return proc.returncode, output[-_OUTPUT_TAIL:]
+
+
+# MRT-04: how long a SIGTERM'd group has to exit on its own before the
+# escalation to SIGKILL. Long enough for npm to tear down workers, short
+# enough that a hung build does not hold the one build slot forever.
+_KILL_GRACE_SECONDS = 5
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    """
+    Terminate the child's whole process group, then make sure it is gone.
+
+    The child runs in its own session (see run_command), so its PID *is*
+    the group ID and `killpg` reaches every descendant -- including the ones
+    that would otherwise be re-parented as orphans. SIGTERM first (npm and
+    pip clean up after it), then, after a grace window, SIGKILL. On hosts
+    without process groups this degrades to the plain single-process kill.
+    """
+    if os.name != "posix":
+        proc.kill()
+        return
+    try:
+        group = os.getpgid(proc.pid)
+    except ProcessLookupError:
+        return  # already gone -- nothing left to signal
+    except OSError:
+        group = proc.pid
+    try:
+        os.killpg(group, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        proc.wait(timeout=_KILL_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            proc.wait(timeout=_KILL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 # ══════════════════════════════════════════════════════════════════════
