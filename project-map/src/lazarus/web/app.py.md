@@ -426,3 +426,7 @@ bucket توکن حداقلی درون-حافظه، کلیدخورده با هو�
 ## ۱۰) بسته‌شدن WEBCLI-03 (PR #47)
 
 هویت throttling دیگر قابل جعل نیست: (۱) `client_ip` XFF را فقط از peerِ عضو `trusted_proxies` می‌خواند و داخل هدر rightmost را برمی‌دارد؛ (۲) `GLOBAL_LOGIN_MAX = 32` با `LoginGuard` دوم (`guard-global.json`) سقف global شکست‌های login است — بعد از آن حتی peer واقعی تازه 429 می‌گیرد؛ (۳) chat bucket همان `client_ip` را به ارث می‌برد. رگرسیون: `tests/test_webcli03_proxy_identity.py` (۵ پروب).
+
+## ۱۱) بسته‌شدن WEBCLI-06 (PR #49)
+
+route ریشهٔ اپ output (`GET /`) دیگر `is_file()` symlink-دنبال‌کن نمی‌زند و از همان `_safe_output_path` مسیرهای named عبور می‌کند؛ helper تازهٔ `_read_output_file` خواندن را با `O_NOFOLLOW` انجام می‌دهد تا جاسوسی symlink در پنجرهٔ resolve→read در زمان open رد شود (404)؛ فالبک پلتفرم‌های بدون فلگ: خواندن ساده (مستند در docstring). رگرسیون: `tests/test_webcli06_output_root.py` (۴ پروب).

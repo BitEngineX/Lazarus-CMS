@@ -2,6 +2,7 @@
 import hmac
 import ipaddress
 import json
+import os
 import secrets
 import socket
 import threading
@@ -510,6 +511,29 @@ def _key_destination_error(config, api_url, *, server_side=False,
             "میزبان محلی یا دامنهٔ مجاز در api_url_allowlist مجاز است")
 
 
+def _read_output_file(path):
+    """Read a served file without ever following a final symlink.
+
+    WEBCLI-06 depth: `_safe_output_path` resolves first, so what reaches
+    the reader is a real file -- but a swap to a symlink landing inside
+    the resolve-to-read window would otherwise be followed. On platforms
+    with O_NOFOLLOW the final component is refused at open time; the
+    caller answers the refusal (and any other IO error) with a 404 rather
+    than a chase. Platforms without the flag keep the plain read.
+    """
+    if hasattr(os, "O_NOFOLLOW"):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            with os.fdopen(fd, "rb") as f:
+                return f.read()
+        except BaseException:
+            # fdopen consumed fd only on success; a read error must not
+            # leak the descriptor.
+            os.close(fd)
+            raise
+    return path.read_bytes()
+
+
 def _serve(path, csp=OUTPUT_CSP):
     ext = path.suffix.lower()
     ct = CONTENT_TYPES.get(ext, "application/octet-stream")
@@ -521,9 +545,15 @@ def _serve(path, csp=OUTPUT_CSP):
     # Serve SVG as download to prevent inline script execution
     if ext == ".svg":
         headers["Content-Disposition"] = 'attachment; filename="' + path.name + '"'
+    try:
+        data = _read_output_file(path)
+    except OSError:
+        # Refused race (a symlink appeared in the window) or a file that
+        # vanished mid-serve: for a static origin both read as not found.
+        return "Not found", 404
     if ext in TEXT_EXT:
-        return path.read_text("utf-8"), 200, headers
-    return path.read_bytes(), 200, headers
+        return data.decode("utf-8"), 200, headers
+    return data, 200, headers
 
 
 def create_output_app(output_dir, frame_ancestors=None):
@@ -555,9 +585,13 @@ def create_output_app(output_dir, frame_ancestors=None):
 
     @app.route("/")
     def index():
-        index_file = output_dir / "index.html"
-        if index_file.is_file():
-            return _serve(index_file, csp)
+        # WEBCLI-06: the root goes through the same containment as every
+        # named route. `is_file()` followed symlinks, so a symlinked
+        # index.html turned `GET /` into a reader for anything the process
+        # can open -- the output origin's one job is to serve confined files.
+        path = _safe_output_path(output_dir, "index.html")
+        if path is not None:
+            return _serve(path, csp)
         return "Nothing has been built yet.", 200
 
     @app.route("/preview/<path:filename>")
