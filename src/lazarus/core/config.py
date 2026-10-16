@@ -7,6 +7,8 @@ import secrets
 import string
 from pathlib import Path
 
+from .atomic import FileLock, atomic_write_text
+
 # PBKDF2 parameters
 _HASH_NAME = "sha256"
 _ITERATIONS = 200_000
@@ -63,8 +65,13 @@ class Config:
         self.base_dir = Path.home() / ".lazarus"
         self.config_file = self.base_dir / "config.json"
         self.output_dir = self.base_dir / "output"
-        self.data = self._load()
-        self._migrate()
+        # The whole load-migrate-save cycle is one read-modify-write: two
+        # processes building a Config at the same moment used to race and
+        # one of them lost its change even when neither crashed.
+        self._lock = FileLock(self.config_file)
+        with self._lock:
+            self.data = self._load()
+            self._migrate()
 
     # ===== load / save =====
 
@@ -169,15 +176,18 @@ class Config:
 
     def save(self):
         self.base_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.config_file.with_suffix(".json.tmp")
-        tmp.write_text(
-            json.dumps(self.data, indent=2, ensure_ascii=False), "utf-8"
-        )
-        tmp.replace(self.config_file)
-        try:
-            self.config_file.chmod(0o600)
-        except OSError:
-            pass
+        with self._lock:
+            # Unique 0600 temp + replace, under the cross-process lock
+            # (CORE-PERSIST-002): no fixed `.json.tmp` to collide on, and
+            # the config is private from the moment it exists.
+            atomic_write_text(
+                self.config_file,
+                json.dumps(self.data, indent=2, ensure_ascii=False),
+            )
+            try:
+                self.config_file.chmod(0o600)
+            except OSError:
+                pass
 
     # ===== auth =====
 

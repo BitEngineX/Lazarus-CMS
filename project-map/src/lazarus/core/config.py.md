@@ -192,3 +192,11 @@ append به `models` (با setdefault) و save. کلید مدل plaintext در c
 
 - **چه چیزی آن را import/فراخوانی می‌کند (Grep):** `core/__init__.py` (re-export)، `src/lazarus/__main__.py`، `src/lazarus/web/app.py`، `src/lazarus/modules/session.py`، `src/lazarus/engine/lib.py` (بخش Budget: خواندن `fast_mode.stage_budgets`)، و تست‌های `tests/test_config.py` (۱۱۷ خط، ۷ تست)، `tests/test_migration.py`، `tests/test_fast_mode_ui.py`، `tests/test_web.py`. مصرف‌کنندهٔ دادهٔ `api_url_allowlist`: `web.app._key_destination_error` (کامنت خط ۱۳۶). مصرف‌کنندهٔ `FAST_MODE_DEFAULTS`: قالب چت از طریق `/api/chat-history`.
 - **این فایل چه چیزی را فراخوانی می‌کند:** فقط stdlib؛ هیچ فراخوانی بین‌ماژولی به جز قراردادهای ذکرشده در کامنت‌ها.
+
+---
+
+## به‌روزرسانی STATE — CORE-PERSIST-002: قفل بین‌پردازه‌ای و temp یکتا (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/cp002-atomic-lock
+
+`Config.__init__` کل چرخهٔ load→migrate→(save) را زیر `FileLock(config.json)` نگه می‌دارد و `save()` نیز زیر همان قفل با `atomic_write_text` می‌نویسد (temp یکتای 0600 به‌جای `config.json.tmp` ثابت؛ chmod 0600 به‌عنوان حاشیهٔ امن باقی است). قفل re-entrant است چون migrate درون constructor خودش save صدا می‌زند. اثر پروب ممیزی: دو پردازهٔ هم‌زمان دیگر تنظیمات هم را از بین نمی‌برند و exception نمی‌گیرند. توجه SEC (CORE-PERSIST-003): مسیر `config.json.broken` دست نخورد — مالک همان یافته با الگوی مشترک fix می‌کند.
