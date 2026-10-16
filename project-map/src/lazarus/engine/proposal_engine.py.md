@@ -420,3 +420,11 @@
 - `lib.contains` / `lib.PLACEHOLDERS` — گیت‌ها و پاک‌سازی out_of_scope (۲۵۴، ۲۷۸، ۲۸۴، ۲۹۰، ۴۴۸، ۱۳۰۰).
 - `.intake.detect_language` — فقط در مسیر fallback quick (۱۱۰۶).
 - مصرف‌کنندهٔ فیزیکی خروجی: `proposal.json` و `proposal.md` در workspace پروژه (`paths.workspace()`).
+
+---
+
+## به‌روزرسانی STATE — PB-02: اتمی‌شدن apply_change (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb02-atomic-apply-change
+
+`apply_change()` کل بازنویسی (merge brief، موج پاسخ، گیت‌ها، audit، repair) را روی `copy.deepcopy(data)` اجرا می‌کند و تنها نقطهٔ commit، `source.clear(); source.update(data)` درست قبل از بازگشت `ok:True` است. مسیرهای خطا (AIError، payload غیر-dict، affected_ids تهی، stop پیش/حین موج) بدون هیچ commit برگشت می‌خورند — سند caller بایت‌به‌بایت دست‌نخورده می‌ماند و `confirmed`/`user_confirmed` فقط در موفقیت باطل می‌شوند. docstring به قرارداد تازه به‌روز شد. (قبلاً merge در ۱۳۰۲ پیش از validate انجام می‌شد و session.py نتیجهٔ ok:false را persist می‌کرد.)
