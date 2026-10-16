@@ -203,3 +203,7 @@
 | `scripts/setup_agent_board.py` | ۱۱۸ (متن کارت T1.4 «ایمن‌سازی runtime.stop (PID recycling)») | فراموضعی؛ نشان می‌دهد ایمن‌سازی stop بخشی از بورد کارها بوده |
 
 **این فایل چه چیزهایی را مصرف می‌کند:** `LAUNCHER_FILE = "serve.py"` از `engine/profiles/flask_react_sqlite.py:85` با re-export هاردکد در `profiles/__init__.py:24` (همان هشدار استکِ دوم که در مستند profiles آمده)؛ `projects.write_json` (projects.py:215) و `projects.read_json` (projects.py:230)؛ `toolchain.Step` (toolchain.py:85-88)، `run_command` (۱۰۷) و `venv_python` (۱۴۰). خروجی عملیاتی‌اش (pidfile `.lazarus-serve.json` و log `.lazarus-serve.log`) داخل ریشهٔ پروژهٔ تولیدشده نوشته می‌شود و `serve.py` تولیدی آن است که در quick هم به‌عنوان لانچر همان origin صفحات `quickbuild` عمل می‌کند.
+
+## wiring MRT-03 (برش ۲ — PR #52، منتظر ریویو RUN)
+
+سه call site طبق نیاز شبکه کلاس‌بندی شدند: pip install pytest ← `INSTALL_POLICY`، pytest ← پیش‌فرض `BUILD_POLICY`، و launcher سایت تولیدشده ← `SERVE_POLICY` (env scrub + rlimits، بدون netns تا smoke check پدر به loopback برسد).

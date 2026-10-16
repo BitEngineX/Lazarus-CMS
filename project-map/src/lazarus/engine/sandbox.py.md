@@ -81,3 +81,7 @@ import داخل تابع: ندارد.
 
 - **چه چیزی آن را import/فراخوانی می‌کند:** فقط `tests/test_sandbox.py` (۶ آزمون: scrub env، rlimits، namespace بدون route و با uid map، skip عادی-شبکه، fail-closed، کش probe). هیچ ماژول محصولی هنوز به آن وصل نیست — عمدی، تا wiring با ریویو RUN بیاید.
 - **این فایل چه چیزی را فراخوانی می‌کند:** libc `unshare(2)`؛ stdlib. هیچ وابستگی به سایر ماژول‌های لازاروس.
+
+## برش ۲ — wiring (PR #52، منتظر ریویو RUN)
+
+لایهٔ اعمال به چرخهٔ ساخت وصل شد: `toolchain.run_command` — گلوگاه واحد همهٔ فرمان‌های venv/pip/npm/تست — هر فرزند را با `sandbox.child_env(policy)` + `sandbox.preexec_for(policy)` اجرا می‌کند. تفکیک policy: `INSTALL_POLICY` (شبکه مجاز برای pip/npm install؛ env scrub + rlimits)، `BUILD_POLICY` (پیش‌فرض سخت‌گیر: venv/npm build/pytest بدون egress — روی میزبان namespace یک netns تازه، روی میزبان rlimits فقط rlimits طبق تصمیم پروب برش ۱). `runtime` سه کلاس را رعایت می‌کند: pip install pytest ← INSTALL، pytest اجرا ← BUILD، و `SERVE_POLICY` (شبکه مجاز — smoke check پدر باید به listener loopback فرزند برسد). دسترسی تازهٔ هسته: `sandbox.preexec_for(policy)` (None روی پلتفرم بدون fork).
