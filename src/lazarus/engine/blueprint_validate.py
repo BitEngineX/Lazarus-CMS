@@ -134,6 +134,104 @@ def _check_references(data: dict, issues: list) -> None:
 
 
 
+def _check_architecture(data: dict, issues: list) -> None:
+    """
+    The graph the architecture itself declares must resolve (PB-06).
+
+    The audit's repro: `ui -> ghost` and `m -> ghostmod` validated with
+    zero issues, because classes were checked against layer/module ids but
+    the layers and modules -- their duplicates, their `depends_on`, the
+    cycles those imply -- were never walked. A design whose dependency
+    graph does not resolve looks buildable and is not.
+    """
+    architecture = data.get("architecture") or {}
+    layers = [l for l in architecture.get("layers") or [] if isinstance(l, dict)]
+    modules = [m for m in architecture.get("modules") or [] if isinstance(m, dict)]
+
+    layer_ids: dict[str, int] = {}
+    for index, layer in enumerate(layers):
+        lid = layer.get("id")
+        if not lid:
+            continue
+        if lid in layer_ids:
+            _issue(issues, f"architecture:layer:{lid}", "duplicate",
+                   f'layer "{lid}" is defined twice')
+        layer_ids[lid] = index
+
+    module_ids: dict[str, int] = {}
+    for module in modules:
+        mid = module.get("id")
+        if not mid:
+            continue
+        if mid in module_ids:
+            _issue(issues, f"architecture:module:{mid}", "duplicate",
+                   f'module "{mid}" is defined twice')
+        module_ids[mid] = module_ids.get(mid, 0) + 1
+
+    # ── dependency edges: resolve, refuse self-loops, record the graph ──
+    for label, items, known in (("layer", layers, layer_ids),
+                                ("module", modules, module_ids)):
+        graph: dict[str, list[str]] = {}
+        for item in items:
+            iid = item.get("id")
+            if not iid or iid not in known:
+                continue
+            deps: list[str] = []
+            for dep in item.get("depends_on") or []:
+                if not isinstance(dep, str):
+                    continue
+                if dep == iid:
+                    _issue(issues, f"architecture:{label}:{iid}",
+                           "self_dependency",
+                           f'{label} "{iid}" depends on itself')
+                    continue
+                if dep not in known:
+                    _issue(issues, f"architecture:{label}:{iid}",
+                           "unknown_dependency",
+                           f'{label} "{iid}" depends on "{dep}", which is '
+                           "not defined in this architecture")
+                    continue
+                deps.append(dep)
+            graph[iid] = deps
+
+        # ── cycles: a cycle would deadlock any build order. Kahn's peel:
+        # whatever survives zero-in-degree removal sits on a cycle. ──
+        indeg = {node: 0 for node in graph}
+        for deps in graph.values():
+            for dep in deps:
+                if dep in indeg:
+                    indeg[dep] += 1
+        ready = [node for node, degree in indeg.items() if degree == 0]
+        peeled = 0
+        while ready:
+            node = ready.pop()
+            peeled += 1
+            for dep in graph[node]:
+                if dep in indeg:
+                    indeg[dep] -= 1
+                    if indeg[dep] == 0:
+                        ready.append(dep)
+        if peeled < len(graph):
+            cyclic = sorted(node for node, degree in indeg.items() if degree > 0)
+            _issue(issues, f"architecture:{label}", "cycle",
+                   "dependency cycle among: " + ", ".join(cyclic))
+
+    # ── direction: the prompt says a lower layer never depends on a higher
+    # one. The canonical reference runs infrastructure -> domain on purpose
+    # (dependency inversion), so this is surfaced as a WARNING, never fatal.
+    for layer in layers:
+        lid = layer.get("id")
+        if lid not in layer_ids:
+            continue
+        for dep in layer.get("depends_on") or []:
+            if isinstance(dep, str) and dep in layer_ids \
+                    and layer_ids[dep] <= layer_ids[lid]:
+                _issue(issues, f"architecture:layer:{lid}", "layer_direction",
+                       f'layer "{lid}" (lower) depends on "{dep}" (higher '
+                       "or the same level) -- the design brief asks the "
+                       "direction to go the other way", severity="warning")
+
+
 def _check_structure(data: dict, issues: list) -> None:
     architecture = data.get("architecture") or {}
     layer_ids = {layer["id"] for layer in architecture.get("layers") or []}
@@ -308,6 +406,7 @@ def validate(data: dict) -> dict:
     """
     issues: list[dict] = []
     _check_structure(data, issues)
+    _check_architecture(data, issues)
     _check_types(data, issues)
     _check_references(data, issues)
     _check_contracts(data, issues)
@@ -354,6 +453,7 @@ def validate_quick(data: dict) -> dict:
     """
     issues: list[dict] = []
     _check_structure(data, issues)
+    _check_architecture(data, issues)
     _check_references(data, issues)
     _check_api_and_flows(data, issues)
 
