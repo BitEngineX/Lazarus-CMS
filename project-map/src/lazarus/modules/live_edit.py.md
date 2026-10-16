@@ -143,3 +143,7 @@
 - تست‌ها: `tests/test_fastmode_fc.py` — `live_edit.run_edit` با پیام‌های فارسی («تیتر صفحهٔ تماس را عوض کن»، «نام غذا را اصلاح کن»…)، monkeypatch روی `_probe_routes`، assertهای `stub.calls <= live_edit.MAX_CALLS`، `telemetry["calls"] <= MAX_CALLS` و `telemetry["seconds"] < MAX_SECONDS` — سقف‌های spec همین‌جا قفل‌اند؛ `tests/test_web.py` سطح HTTP edit؛ `tests/test_quick_mode.py` مرزهای مود quick.
 
 **این چه چیزی را می‌خواند/صدا می‌زند:** `engine.editor.Editor` (mark/revert_to/overwrite/files)، `engine.intake.normalize`، `engine.profiles.LAUNCHER_FILE/PROTECTED_FILES`، `modules.executor.extract_code`، `modules.runtime.status/stop/start/smoke_probe`، `modules.toolchain.hot_publish`، `modules.budget.StageBudget` (wrap_ask/calls_left/expired/degraded/telemetry/seconds_left)، `engine.lib.ask` از طریق آرگومان `ask` (کال مدل واقعی).
+
+## بسته‌شدن MRT-07 (PR #58)
+
+کلاس سوم فایل به hot rebuild اضافه شد: frontend SOURCE (هر فایل زیر `frontend/` بیرون از `dist/`) — قبلاً فقط backend .py (restart+probe) و dist/*.html (کپی) شناخته می‌شدند و هر چیز دیگر بین source و خروجی گم می‌شد (App.jsx applied، ok:true، خروجی بی‌تغییر). اکنون پچ source → `build_frontend` (npm build؛ timeout گروهی از MRT-04 به ارث می‌رسد) → ناموفق؟ rollback و گزارش صادقانه؛ موفق؟ publish «همهٔ» فایل‌های dist تازه (bundle/chunk/asset — hot_publish با manifest ادغامی هیچ فایل مستقرشده‌ای را حذف نمی‌کند) → ناموفق در publish؟ rollback. مسیرهای قدیمی (dist-only، backend-only) دست‌نخورده. پروب‌ها: `tests/test_mrt07_live_edit_source.py`.
