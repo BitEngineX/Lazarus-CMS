@@ -266,3 +266,7 @@ Side effect: جهش در خودِ `program` ورودی (status) — ماندگا
 - `modules.executor`: `check_file`، `extract_code`، `_target_of` (هر سه import موضعی).
 - `modules.projects`: `read_json` (import موضعی).
 - قرارداد فراخوان: `check` → شیء با `.ok/.detail` (`toolchain.Step`) و `job` با `.log/.step`.
+
+## بسته‌شدن MRT-08 (PR #59)
+
+حلقهٔ repair در بالای هر راند (پیش از هر rewrite) و داخل `_rewrite` بین پاسخ و نوشتن `job.stopping` را پول می‌کند — پاسخی که در راه است با پرچم توقف drop می‌شود؛ درخت سازگار و ازسرگیری‌پذیر می‌ماند. پروب‌ها: `tests/test_mrt08_stop_contract.py`.

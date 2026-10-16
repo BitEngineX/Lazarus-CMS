@@ -147,3 +147,7 @@
 ## بسته‌شدن MRT-07 (PR #58)
 
 کلاس سوم فایل به hot rebuild اضافه شد: frontend SOURCE (هر فایل زیر `frontend/` بیرون از `dist/`) — قبلاً فقط backend .py (restart+probe) و dist/*.html (کپی) شناخته می‌شدند و هر چیز دیگر بین source و خروجی گم می‌شد (App.jsx applied، ok:true، خروجی بی‌تغییر). اکنون پچ source → `build_frontend` (npm build؛ timeout گروهی از MRT-04 به ارث می‌رسد) → ناموفق؟ rollback و گزارش صادقانه؛ موفق؟ publish «همهٔ» فایل‌های dist تازه (bundle/chunk/asset — hot_publish با manifest ادغامی هیچ فایل مستقرشده‌ای را حذف نمی‌کند) → ناموفق در publish؟ rollback. مسیرهای قدیمی (dist-only، backend-only) دست‌نخورده. پروب‌ها: `tests/test_mrt07_live_edit_source.py`.
+
+## بسته‌شدن MRT-08 (PR #59)
+
+قرارداد توقف: `job.stopping` پیش از هر پچ، پیش از هر نوشتن (پاسخ در راه نوشته نمی‌شود) و پس از هر پچ نوشته‌شده پول می‌شود؛ توقف با پچ‌های نوشته‌شده → revert به mark (فاز deploy هنوز اجرا نشده، سرور همان کد پیش‌ویرایش را سرو می‌کند — بدون restart) و نتیجهٔ صادقانهٔ rolled_back + stopped. پروب‌ها در `tests/test_mrt08_stop_contract.py`.
