@@ -71,15 +71,32 @@ class Config:
     def _load(self):
         if self.config_file.exists():
             try:
-                return json.loads(self.config_file.read_text("utf-8"))
+                data = json.loads(self.config_file.read_text("utf-8"))
             except (json.JSONDecodeError, OSError):
-                # Corrupt config: keep a backup instead of silently losing it
-                backup = self.config_file.with_suffix(".json.broken")
-                try:
-                    backup.write_text(self.config_file.read_text("utf-8"), "utf-8")
-                except OSError:
-                    pass
+                data = None
+            # CORE-PERSIST-004: JSON that parses but is not an object
+            # (`config.json == []`, `null`, a bare string) used to sail
+            # through into _migrate and die on the first .get -- startup
+            # died with it, since create_app builds a Config immediately.
+            # Same recovery contract as the syntactic case: quarantine the
+            # bytes, come back as first run, let the operator restore.
+            if not isinstance(data, dict):
+                self._quarantine()
+                return self._first_run_data()
+            return data
         return self._first_run_data()
+
+    def _quarantine(self):
+        """Keep the unreadable/incompatible bytes beside the live file.
+
+        A corrupt config is the operator's document until proven otherwise;
+        the `.broken` copy is what makes the fallback recoverable instead
+        of a silent reset."""
+        try:
+            backup = self.config_file.with_suffix(".json.broken")
+            backup.write_text(self.config_file.read_text("utf-8"), "utf-8")
+        except OSError:
+            pass
 
     def _first_run_data(self):
         username = self._gen_username()
@@ -113,6 +130,28 @@ class Config:
         """Upgrade older configs (plaintext password, missing secret key)."""
         changed = False
 
+        # CORE-PERSIST-004: validate the sensitive containers before any
+        # consumer reaches into them. A config that is a dict at the root
+        # can still carry `api: "x"` or `models: "x"` from a bad restore or
+        # a hand edit -- every endpoint that calls .get on those used to
+        # 500 on sight.
+        if not isinstance(self.data.get("api"), dict):
+            self.data["api"] = {
+                "url": "", "key": "", "model": "mimo-v2.5-free"}
+            changed = True
+        models = self.data.get("models")
+        if not isinstance(models, list):
+            self.data["models"] = []
+            changed = True
+        else:
+            clean_models = [m for m in models if isinstance(m, dict)]
+            if len(clean_models) != len(models):
+                self.data["models"] = clean_models
+                changed = True
+        if not isinstance(self.data.get("trust_proxy"), bool):
+            self.data["trust_proxy"] = bool(self.data.get("trust_proxy"))
+            changed = True
+
         # Old versions stored the password in plaintext.
         if "password" in self.data:
             plain = self.data.pop("password")
@@ -145,10 +184,18 @@ class Config:
         if not isinstance(fm, dict):
             fm = {}
             self.data["fast_mode"] = fm
+            changed = True
         for key, value in FAST_MODE_DEFAULTS.items():
             fm.setdefault(key,
                           copy.deepcopy(value) if isinstance(value, (dict, list))
                           else value)
+        # ... and validate the one nested table the UI reads per request:
+        # a hand-edited `stage_budgets: "x"` turned every chat-history
+        # render into a 500.
+        if not isinstance(fm.get("stage_budgets"), dict):
+            fm["stage_budgets"] = copy.deepcopy(
+                FAST_MODE_DEFAULTS["stage_budgets"])
+            changed = True
         self.data.setdefault("is_first_run", False)
 
         # Older versions never cleared is_first_run after setup. If the username

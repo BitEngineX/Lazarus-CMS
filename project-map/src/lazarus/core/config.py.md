@@ -191,3 +191,11 @@ append به `models` (با setdefault) و save. کلید مدل plaintext در c
 
 - **چه چیزی آن را import/فراخوانی می‌کند (Grep):** `core/__init__.py` (re-export)، `src/lazarus/__main__.py`، `src/lazarus/web/app.py`، `src/lazarus/modules/session.py`، `src/lazarus/engine/lib.py` (بخش Budget: خواندن `fast_mode.stage_budgets`)، و تست‌های `tests/test_config.py` (۱۱۷ خط، ۷ تست)، `tests/test_migration.py`، `tests/test_fast_mode_ui.py`، `tests/test_web.py`. مصرف‌کنندهٔ دادهٔ `api_url_allowlist`: `web.app._key_destination_error` (کامنت خط ۱۳۶). مصرف‌کنندهٔ `FAST_MODE_DEFAULTS`: قالب چت از طریق `/api/chat-history`.
 - **این فایل چه چیزی را فراخوانی می‌کند:** فقط stdlib؛ هیچ فراخوانی بین‌ماژولی به جز قراردادهای ذکرشده در کامنت‌ها.
+
+---
+
+## به‌روزرسانی STATE — CORE-PERSIST-004: گیت شکل ریشه و نرمال‌سازی ظروف حساس (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/cp004-schema-gates
+
+`_load()` پس از json.loads نوع ریشه را الزام می‌کند: هر JSON قابل‌parse که dict نیست (`[]`، null، رشته، عدد) قرنطینهٔ `config.json.broken` می‌شود (متد تازهٔ `_quarantine`) و Config به‌عنوان first-run بالا می‌آید — قبلاً `_migrate` روی اولین `.get` می‌مرد و startup را با خود می‌برد. `_migrate()` اکنون پیش از مصرف، ظروف حساس را نرمال می‌کند: `api` (dict)، `models` (لیست فقط از dictها)، `trust_proxy` (bool)، و `fast_mode.stage_budgets` (dict) — هر ناسازگاری به پیش‌فرض بازمی‌گردد و فلگ changed ذخیره را triggering می‌کند. شمارش‌های ۱۱۲-۱۵۲ قدیم به همین خطوط منتقل شد.

@@ -59,7 +59,14 @@ class Memory:
 
     def _load_facts(self):
         data = self._load_json(self.facts_file, {})
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        # CORE-PERSIST-004: only well-formed records survive. A hand-edited
+        # `{"bad": "not-a-record"}` used to TypeError every facts consumer
+        # (string indices); dropping the malformed records keeps the good
+        # facts and lets the next save_fact persist the cleaned set.
+        return {k: v for k, v in data.items()
+                if isinstance(v, dict) and "value" in v}
 
     def save_message(self, role, content):
         """Save a message to conversation history"""

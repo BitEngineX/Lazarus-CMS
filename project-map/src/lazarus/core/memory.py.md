@@ -134,3 +134,11 @@ docstring کلاس (خطوط ۱۶–۱۹): `Persistent memory - stores conversat
 
 - **چه چیزی آن را import/فراخوانی می‌کند (Grep):** `src/lazarus/core/__init__.py` (خط ۳، re-export)؛ `src/lazarus/web/app.py` (تولید `Memory()` برای تاریخچهٔ چت و مسیر پاک‌سازی)؛ `src/lazarus/engine/proposal_runner.py` (جمع‌آوری شرح/تاریخچه در CLI)؛ `tests/test_memory.py` (۴۴ خط، تست‌های round-trip/سقف/clear). مصرف غیرمستقیم: قالب‌های چت از طریق `/api/chat-history`.
 - **این فایل چه چیزی را فراخوانی می‌کند:** فقط stdlib؛ به هیچ ماژول دیگر لازاروس ارجاع ندارد (فقط الگویش از config.py گرفته شده — رابطهٔ متنی نه import).
+
+---
+
+## به‌روزرسانی STATE — CORE-PERSIST-004: گیت رکورد facts (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/cp004-schema-gates
+
+`_load_facts()` فقط رکوردهای خوش‌فرم را برمی‌گرداند (`isinstance(v, dict) and "value" in v`) — `{"bad": "not-a-record"}` دیگر `get_all_facts` را با TypeError نمی‌کشد؛ رکوردهای بد حذف و رکوردهای خوب نگه داشته می‌شوند و save_fact بعدی مجموعهٔ پاک‌شده را persist می‌کند. ریشهٔ غیر-dict → `{}`. گت‌های `get_fact`/`get_all_facts` دیگر index ناامن ندارند.
