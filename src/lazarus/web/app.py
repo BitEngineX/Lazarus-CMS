@@ -136,6 +136,13 @@ GLOBAL_LOGIN_MAX = 32
 CHAT_RATE = 10 / 60.0     # tokens per second
 CHAT_BURST = 10           # capacity
 
+# WEBCLI-08: the guard's own shape is bounded. 512 identities is far beyond
+# any real single-admin audience; the debounce keeps a failure storm from
+# meaning a whole-file rewrite per attempt (state stays consistent in
+# memory, and any later guard request after the window flushes to disk).
+GUARD_MAX_IDENTITIES = 512
+GUARD_FLUSH_SECONDS = 5.0
+
 
 class LoginGuard:
     """Per-IP failed-login tracker.
@@ -152,9 +159,17 @@ class LoginGuard:
     """
 
     def __init__(self, max_attempts=LOGIN_MAX_ATTEMPTS, window=LOGIN_WINDOW,
-                 path=None):
+                 path=None, maxlen=GUARD_MAX_IDENTITIES,
+                 flush_seconds=GUARD_FLUSH_SECONDS):
         self.max_attempts = max_attempts
         self.window = window
+        # WEBCLI-08: the identity table is a bounded resource -- cap +
+        # expiry-aware eviction, and debounced persistence instead of a
+        # synchronous whole-file rewrite per failure.
+        self.maxlen = maxlen
+        self._flush_seconds = flush_seconds
+        self._last_flush = 0.0
+        self._dirty = False
         self.path = path or (Path.home() / ".lazarus" / "guard.json")
         self._lock = threading.Lock()
         self._attempts = self._load()
@@ -188,23 +203,58 @@ class LoginGuard:
             else:
                 del self._attempts[ip]
 
+    def _evict_overflow(self):
+        """WEBCLI-08: keep the table at the identity cap.
+
+        Expired identities are already gone (the prune); when live
+        identities still exceed the cap, the least-recently-active one is
+        evicted -- an attacker farming identities cannot grow the table,
+        and a quiet identity costs the attacker nothing anyway.
+        """
+        while len(self._attempts) > self.maxlen:
+            oldest = min(self._attempts,
+                         key=lambda k: self._attempts[k][-1])
+            del self._attempts[oldest]
+
+    def _flush(self, force=False):
+        """Persist when dirty and the debounce window has passed.
+
+        WEBCLI-08: one failure must not mean one whole-file rewrite. The
+        in-memory table stays the authority; the flush is the checkpoint
+        that keeps the restart property (a throttle cannot be cleared by
+        restarting) within one window of accuracy.
+        """
+        if not self._dirty:
+            return
+        now = time.time()
+        if force or now - self._last_flush >= self._flush_seconds:
+            self._save()
+            self._last_flush = now
+            self._dirty = False
+
     def is_limited(self, ip):
         with self._lock:
             recent = [t for t in self._attempts.get(ip, [])
                       if time.time() - t < self.window]
             self._attempts[ip] = recent
+            self._flush()  # lazy checkpoint: any later request flushes
             return len(recent) >= self.max_attempts
 
     def record(self, ip):
         with self._lock:
             self._attempts.setdefault(ip, []).append(time.time())
             self._prune()
-            self._save()
+            self._evict_overflow()
+            self._dirty = True
+            self._flush()
 
     def reset(self, ip):
         with self._lock:
             self._attempts.pop(ip, None)
+            # Success is rare and meaningful: checkpoint immediately.
             self._save()
+            self._last_flush = time.time()
+            self._dirty = False
 
 
 class TokenBucket:
