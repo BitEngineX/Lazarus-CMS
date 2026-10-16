@@ -306,3 +306,18 @@
 **تست‌ها:** `test_ask_ai.py` (fake `_session`، `reset_stats`، `MAX_OUTPUT_TOKENS:119`)، `test_retry_visibility.py` (۲۵-۲۶، ۷۰-۷۲، ۱۰۵-۱۷۵: listener و ask_ai)، `test_shared_tools.py` (۲۳-۷۵: `atomic_write`، `contains`، یکپارچگی `PLACEHOLDERS` بین proposal/blueprint/lib، `utf8_console` دوبار)، `test_quick_mode.py` (۱۶، ۸۶-۱۶۳: `Budget.quick/standard`، `QUICK_STAGE_LIMITS`، `QUICK_TOTAL_SECONDS`، `beat`، watchdog)، `test_proposal_gates.py:18`، `test_blueprint_quick.py:101/120` (`stats_snapshot` صفر-کال)، `test_session.py:451-849` (`S.lib.has_key` monkeypatch)، `test_stop_signal.py:286-363`، `test_web.py:835`، `test_fastmode_fc.py:368-393`.
 
 **این فایل چه چیزهایی را فراخوانی می‌کند:** `requests.Session.post` به `_settings["url"]` (۳۲۵-۳۲۷)؛ `paths.artifact` (۸۸۵-۸۸۶، import موضعی)؛ فایل `.env` (۷۳)؛ فایل artifact `budget_telemetry.json` از طریق `atomic_write` (۸۸۷-۸۸۸).
+
+---
+
+## به‌روزرسانی STATE — کارت ۰: قرارداد یکپارچهٔ reserve/charge/cancel (2026-10-16)
+
+> نویسنده: عامل STATE (تیم بیرونی ۲) · یافته‌های پوشش‌داده‌شده: CORE-PERSIST-005، CORE-PERSIST-006 · PR: agent/state/budget-contract
+
+**چکیدهٔ تغییر قرارداد.** سه تکه به lib.py اضافه شد و یک رفتار عوض شد:
+
+1. `CallReservation` (کلاس تازه، پس از StageMeter): یک رزرو منطقی که `Budget.reserve_call(stage, n)` آن را اتمی زیر قفل Budget می‌سازد. متدها: `note_send(attempt)` (گیت + شارژ یک تلاش فیزیکی؛ هر ارسال مازاد بر اولین ارسالِ رزرو = یک retry در متر — هم transport retry، هم parse retry، بدون شمارش مضاعف)، `seconds_left()` (سخت‌ترین مهلت باقی‌مانده: total cap و سقف زمان stage، هر دو)، `cancel()` (بازپرداخت رزروی که هرگز send نشد؛ cancel دوم no-op).
+2. `Budget.reserve_call(stage, n=1)` — رزرو اتمی پیش از send: زیر همان RLock، هم total deadline و هم سقف کال/زمان stage بررسی می‌شود؛ رد شدن یعنی `BudgetExceeded` **پیش از خرج** (CORE-PERSIST-005: سقف‌ها از تلمتری به قفل اجرایی). `charge()` و `beat()` هم اکنون total deadline را زیر قفل چک می‌کنند. helperهای داخلی تازه: `_total_over_locked()`، `_fire_total_locked()` (فقط فلگ + degrade مترها)، `_total_seconds_left_locked()`.
+3. `StageMeter.attempts` (فیلد تازه در snapshot) — تعداد sendهای واقعی HTTP شامل retryها؛ `calls` همچنان شمارندهٔ منطقی رزروهاست (اعداد spec دست‌نخورده). `note_send()` روی متر gate را انجام می‌دهد؛ شمارش retry در `CallReservation` است تا transport و parse دو بار نشمارند. `elapsed_seconds` (پراپرتی عمومی) و `seconds_left()` هم اضافه شدند.
+4. **لایهٔ ارسال آگاه به بودجه:** thread-local تازه `_call_reservation_local` با `set_call_reservation()`/`clear_call_reservation()` (هم‌الگوی `_retry_listener_local`). `ask_ai()` پیش از هر `Session.post`، اگر رزروی روی thread باشد: `note_send()` را صدا می‌زند (رد شدن یعنی `BudgetExceeded` پیش از باز شدن سوکت — **صفر HTTP پس از اتمام cap**) و timeout درخواست را به `min(TIMEOUT, seconds_left)` محدود می‌کند. بدون رزرو، رفتار دقیقاً مثل قبل است — CLI و تست‌ها هزینه‌ای نمی‌دهند.
+
+**جایگاه در قرارداد مشترک:** مسیر quick از این لایه استفاده می‌کند (`proposal_engine.quick()` و `intake.quick_summary()` به‌جای `charge()` رزرو می‌سازند و در `try/finally` پاک می‌کنند) و مسیر execution (`modules/budget.py:StageBudget.wrap_ask`) نیز رزرو را روی thread می‌گذارد. سمت blueprint (`blueprint_store.Budget`) قرارداد take/refund خودش را دارد و در همین کارت دست نخورده — نقطهٔ اتصال بعدی تیم داخلی B. سمت لغو (poll پیش از charge/persist) در PB-01/PB-10 بسته می‌شود؛ قرارداد stop مشترک با RUN روی همین لایه سوار می‌شود.

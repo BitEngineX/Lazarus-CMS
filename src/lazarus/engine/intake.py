@@ -26,7 +26,8 @@ from __future__ import annotations
 import os
 import re
 
-from .lib import AIError, BudgetExceeded, ask_ai, ask_json, has_key
+from .lib import (AIError, BudgetExceeded, ask_ai, ask_json, has_key,
+                  clear_call_reservation, set_call_reservation)
 
 # ── tuning ────────────────────────────────────────────────────────────
 
@@ -644,10 +645,7 @@ def quick_summary(description: str, history: str = "", *,
     so the caller always has something to build on.
     """
     meter = budget.meter("intake") if budget is not None else None
-    try:
-        if meter is not None:
-            meter.charge()
-        prompt = f"""Merge this client chat into ONE buildable project description.
+    prompt = f"""Merge this client chat into ONE buildable project description.
 
 Conversation so far:
 {history or "(this is their first message)"}
@@ -657,12 +655,21 @@ Their newest message:
 
 Reply with the description ONLY: what to build, for whom, and the must-have
 features. 3-6 decisive sentences, in the same language as the client."""
-        out = ask_ai(
-            prompt,
-            system="You compress client chats into crisp project "
-                   "descriptions without losing any commitment they made.",
-            max_tokens=700,
-        )
+    try:
+        # Card 0: the one intake call is reserved atomically before the
+        # send; while the reservation is on the thread, ask_ai's physical
+        # attempts are gated by the run's remaining budget and metered.
+        if meter is not None:
+            set_call_reservation(budget.reserve_call("intake"))
+        try:
+            out = ask_ai(
+                prompt,
+                system="You compress client chats into crisp project "
+                       "descriptions without losing any commitment they made.",
+                max_tokens=700,
+            )
+        finally:
+            clear_call_reservation()
         return out.strip() or description
     except (AIError, BudgetExceeded) as exc:
         if meter is not None:

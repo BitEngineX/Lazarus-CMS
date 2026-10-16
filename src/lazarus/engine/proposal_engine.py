@@ -36,8 +36,10 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import paths
+from . import lib
 from .lib import (AIError, Budget, BudgetExceeded, PLACEHOLDERS, ask_json,
-                  atomic_write, contains)
+                  atomic_write, contains, clear_call_reservation,
+                  set_call_reservation)
 
 PROPOSAL_PATH = paths.artifact("proposal.json")
 BLANK_PATH = paths.template("proposal_blank.json")
@@ -1157,31 +1159,45 @@ def quick(description: str, *, data: dict | None = None,
     say("[1/3] drafting the proposal (one call)...")
 
     try:
-        meter.charge()  # one logical proposal call, schema retry included
-        raw = ask_json(
-            _quick_prompt(description, language),
-            "You are a decisive technical consultant. "
-            "Reply with one JSON object only.",
-            want="object", attempts=2, max_tokens=_QUICK_MAX_TOKENS,
-        )
-        brief_raw = raw.get("brief") if isinstance(raw, dict) else None
-        if not isinstance(brief_raw, dict):
-            # Schema-level corrective retry: exactly one, and only for a
-            # reply whose shape is wrong -- never a content rewrite.
-            meter.count_retry()
+        # Card 0 (CORE-PERSIST-005/006): one atomic reserve BEFORE anything
+        # is sent -- the spec's one logical proposal call, schema retry
+        # included. While the reservation is on the thread, every physical
+        # attempt inside the two `ask_json` calls (parse retries and
+        # transport retries alike) is gated against the run's total deadline
+        # and the 180s stage cap, metered, and its HTTP timeout shrinks to
+        # the seconds actually left. A cap that is spent refuses here, so
+        # the run goes to the skeleton with zero further HTTP.
+        reservation = budget.reserve_call("proposal")
+        lib.set_call_reservation(reservation)
+        try:
             raw = ask_json(
-                _quick_prompt(description, language)
-                + "\n\nYour previous reply was missing the required "
-                '"brief" object. Return ONLY the JSON object with '
-                '"brief" and "answers".',
+                _quick_prompt(description, language),
                 "You are a decisive technical consultant. "
                 "Reply with one JSON object only.",
-                want="object", attempts=1, max_tokens=_QUICK_MAX_TOKENS,
+                want="object", attempts=2, max_tokens=_QUICK_MAX_TOKENS,
             )
             brief_raw = raw.get("brief") if isinstance(raw, dict) else None
             if not isinstance(brief_raw, dict):
-                raise AIError(
-                    "quick proposal: 'brief' was not a JSON object")
+                # Schema-level corrective retry: exactly one, and only for a
+                # reply whose shape is wrong -- never a content rewrite.
+                # (The extra physical send it causes is metered by the
+                # reservation itself -- no manual retry charge here, Card 0
+                # counts every physical attempt exactly once.)
+                raw = ask_json(
+                    _quick_prompt(description, language)
+                    + "\n\nYour previous reply was missing the required "
+                    '"brief" object. Return ONLY the JSON object with '
+                    '"brief" and "answers".',
+                    "You are a decisive technical consultant. "
+                    "Reply with one JSON object only.",
+                    want="object", attempts=1, max_tokens=_QUICK_MAX_TOKENS,
+                )
+        finally:
+            lib.clear_call_reservation()
+        brief_raw = raw.get("brief") if isinstance(raw, dict) else None
+        if not isinstance(brief_raw, dict):
+            raise AIError(
+                "quick proposal: 'brief' was not a JSON object")
         answers = raw.get("answers") if isinstance(raw, dict) else None
         brief = _normalize_brief(brief_raw, language)
         answers = answers if isinstance(answers, dict) else {}
