@@ -142,3 +142,11 @@
 - سطح پایین‌تر: چهار زیرماژول store/units/stages/validate توسط همین فایل مصرف می‌شوند و هرگز مستقیماً توسط session.
 
 **این چه چیزی را می‌خواند/صدا می‌زند:** `engine/lib.py` (AIError و در عمق call chain: ask_json/Budget لاگ‌پذیر)، `blueprint_store.py` (Budget، چک‌پوینت، batchها)، `blueprint_units.py` (`_run_units` — استخر اجرای موازی)، `blueprint_stages.py` (کال‌های مدل و applyها + مسیر quick map)، `blueprint_validate.py` (validate/repair/validate_quick)، و فایل JSON قالب `src/lazarus/engine/json/blueprint_blank.json` (از طریق `blank_blueprint`).
+
+---
+
+## به‌روزرسانی STATE — PB-03: اثر انگشت نسخه‌دار proposal در resume (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb03-resume-fingerprint
+
+تابع تازهٔ `proposal_fingerprint(proposal)` — هش canonical نسخه‌دار (`fp1:` + sha256 ترانهاده‌شده) از brief (بدون `assumptions`) و پاسخ‌های تأییدشده (id→answer از project_proposal). `build_blueprint` آن را در `data["source"]["fingerprint"]` ذخیره می‌کند و هنگام resume علاوه بر نام مقایسه می‌کند: mismatch (هم‌نام اما متن تغییرکرده) → fresh reset با پیام صادقانه. checkpointهای بی‌اثرانگشتِ قدیمی به چک نام برمی‌گردند و از save بعدی اثر انگشت می‌گیرند (سازگاری رو به جلو). quick_blueprint همیشه fresh است و تغییر نکرده است.
