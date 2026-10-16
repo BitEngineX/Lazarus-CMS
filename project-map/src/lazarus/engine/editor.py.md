@@ -213,3 +213,7 @@ docstring کلاس (۱۱۹–۱۲۷): «Every file operation the build is allowe
 
 - **چه فایل‌هایی این را import می‌کنند:** Grep در `src/` و `tests/` برای `from .editor import`/`from lazarus.engine.editor`/`Editor(`: `src/lazarus/modules/toolchain.py` (ساخت Editor هر build)، `src/lazarus/engine/compiler_runner.py`/`assembler` مسیر dry-run (read_or_none برای EXTEND)، `src/lazarus/modules/repair.py` (overwrite/extend در repair)، `src/lazarus/modules/live_edit.py` (پچ‌های ویرایش زنده)، `tests/test_editor.py` (۳۰۷ خط — قفل کامل رفتارها) و بخش‌هایی از `tests/test_runtime_repair.py`.
 - **این فایل چه چیزهایی را فراخوانی می‌کند:** `lib.atomic_write` (نوشتن اتمیک journal/فایل)؛ stdlib (os/shutil/json/time). به هیچ ماژول prompt/API وابسته نیست — همان تعهد «fully testable offline».
+
+## بسته‌شدن EDT-JRN-003 (PR #63)
+
+`_load_journal` شکل را سخت می‌گیرد (`_journal_is_trustworthy`: dict با root و entries لیستی از dictهای دارای op/path رشته‌ای) و root را با realpath دو طرف مقایسه می‌کند؛ هر عدم‌اطمینان → قرنطینه `editor_journal.json.rejected-<stamp>` و reset با note علت — ژورنال بیگانه هرگز در برابر این درخت replay نمی‌شود (repro ممیزی: حذف victim.txt مشروع). پروب‌ها: `tests/test_edt_jrn_003_root.py` (۷ پروب).
