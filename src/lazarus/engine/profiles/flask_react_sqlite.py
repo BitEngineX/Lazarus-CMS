@@ -17,6 +17,7 @@ nobody can see is indistinguishable from a bug.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import NamedTuple
 
@@ -81,7 +82,9 @@ UI_CONTRACT_FILE = f"{FRONTEND}/src/ui/contract.md"
 
 # The launcher and the two design files that no layer may rewrite: the
 # single copy of the fact, imported by the repair budget and the runtime
-# instead of being retyped there.
+# instead of being retyped there.  (CMP-UI-001: the ui primitives join the
+# frozen set -- they are engine-authored and no instruction may rewrite
+# them; see UI_DIR and ui_primitive_sources below.)
 LAUNCHER_FILE = "serve.py"
 PROTECTED_FILES = (LAUNCHER_FILE, TOKENS_FILE, UI_CONTRACT_FILE)
 
@@ -618,7 +621,7 @@ BOOTSTRAP: tuple[Step, ...] = (
          "what every later screen is held to, so it must be specific enough "
          "that two people reading it build the same component.",
          ("global", "gui"),
-         writes_const=("const:ui_contract",),
+         writes_const=("const:ui_contract", "const:ui_primitives"),
          must_include=("Button, Input, Select, Textarea, Checkbox, Modal, "
                        "Table, Card, Badge, Alert, Spinner, EmptyState, "
                        "Pagination at minimum",
@@ -645,6 +648,884 @@ BASE_COMPONENTS = frozenset({
     "EmptyState", "Pagination", "Tabs", "Tooltip", "Dropdown", "Avatar",
     "Breadcrumb", "Label", "Field", "Icon", "Link", "Divider", "Skeleton",
 })
+
+# ══════════════════════════════════════════════════════════════════════
+#  The real primitives package  (CMP-UI-001)
+# ══════════════════════════════════════════════════════════════════════
+# The contract told every screen to import its base components from
+# frontend/src/ui/, but bootstrap only ever wrote contract.md -- the imports
+# pointed at holes. These sources close that: the ENGINE ships the package,
+# deterministically, before the first instruction runs. No model call, no
+# drift between two builds. The sources honour the contract they implement:
+# named exports, props in, callbacks out, no fetching, no router, styling
+# through tokens.css variables only.
+
+UI_DIR = f"{FRONTEND}/src/ui"
+UI_INDEX_FILE = f"{UI_DIR}/index.js"
+UI_MANIFEST_FILE = f"{UI_DIR}/manifest.json"
+
+# The one instruction allowed to write into the package: the contract itself.
+# Enforced by isa.check_protection; see UI_PACKAGE_PREFIX there.
+UI_PACKAGE_PREFIX = f"{UI_DIR}/"
+UI_CONTRACT_WRITER_OP = "EMIT_UI_CONTRACT"
+
+
+def _ui_source(name: str, body: str) -> str:
+    header = (f"// {name} -- engine-authored primitive, part of the frozen ui\n"
+              f"// package. Implementing {UI_CONTRACT_FILE}; do not edit here:\n"
+              "// the site's look is held together by these exact files.\n")
+    return header + body.strip() + "\n"
+
+
+_PRIMITIVE_BODIES: dict[str, str] = {}
+
+_PRIMITIVE_BODIES["Button"] = """
+import { forwardRef } from 'react';
+
+const TONES = {
+  primary: { background: 'var(--color-primary)', color: 'var(--color-primary-contrast, #fff)' },
+  secondary: { background: 'var(--color-surface-muted)', color: 'var(--color-text)' },
+  danger: { background: 'var(--color-danger)', color: 'var(--color-danger-contrast, #fff)' },
+  ghost: { background: 'transparent', color: 'var(--color-text)' },
+};
+
+export const Button = forwardRef(function Button(
+  { variant = 'primary', loading = false, disabled, children, style, ...rest },
+  ref,
+) {
+  const tone = TONES[variant] || TONES.primary;
+  return (
+    <button
+      ref={ref}
+      className="lz-button"
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      style={{
+        ...tone,
+        border: '1px solid var(--color-border)',
+        borderRadius: 'var(--radius-md)',
+        padding: 'var(--space-2) var(--space-4)',
+        fontSize: 'var(--font-size-sm)',
+        cursor: disabled || loading ? 'not-allowed' : 'pointer',
+        opacity: disabled || loading ? 0.6 : 1,
+        ...style,
+      }}
+      {...rest}
+    >
+      {loading ? 'Loading…' : children}
+    </button>
+  );
+});
+"""
+
+_PRIMITIVE_BODIES["Input"] = """
+import { forwardRef } from 'react';
+
+export const Input = forwardRef(function Input(
+  { invalid = false, style, ...rest }, ref,
+) {
+  return (
+    <input
+      ref={ref}
+      className="lz-input"
+      aria-invalid={invalid || undefined}
+      style={{
+        border: '1px solid var(--color-border)',
+        borderColor: invalid ? 'var(--color-danger)' : undefined,
+        borderRadius: 'var(--radius-sm)',
+        padding: 'var(--space-2) var(--space-3)',
+        background: 'var(--color-surface)',
+        color: 'var(--color-text)',
+        fontSize: 'var(--font-size-sm)',
+        width: '100%',
+        ...style,
+      }}
+      {...rest}
+    />
+  );
+});
+"""
+
+_PRIMITIVE_BODIES["Select"] = """
+import { forwardRef } from 'react';
+
+export const Select = forwardRef(function Select(
+  { options = [], invalid = false, style, ...rest }, ref,
+) {
+  return (
+    <select
+      ref={ref}
+      className="lz-select"
+      aria-invalid={invalid || undefined}
+      style={{
+        border: '1px solid var(--color-border)',
+        borderColor: invalid ? 'var(--color-danger)' : undefined,
+        borderRadius: 'var(--radius-sm)',
+        padding: 'var(--space-2) var(--space-3)',
+        background: 'var(--color-surface)',
+        color: 'var(--color-text)',
+        fontSize: 'var(--font-size-sm)',
+        width: '100%',
+        ...style,
+      }}
+      {...rest}
+    >
+      {options.map((o) => {
+        const value = typeof o === 'object' ? o.value : o;
+        const label = typeof o === 'object' ? o.label : o;
+        return <option key={value} value={value}>{label}</option>;
+      })}
+    </select>
+  );
+});
+"""
+
+_PRIMITIVE_BODIES["Textarea"] = """
+import { forwardRef } from 'react';
+
+export const Textarea = forwardRef(function Textarea(
+  { invalid = false, rows = 4, style, ...rest }, ref,
+) {
+  return (
+    <textarea
+      ref={ref}
+      rows={rows}
+      className="lz-textarea"
+      aria-invalid={invalid || undefined}
+      style={{
+        border: '1px solid var(--color-border)',
+        borderColor: invalid ? 'var(--color-danger)' : undefined,
+        borderRadius: 'var(--radius-sm)',
+        padding: 'var(--space-2) var(--space-3)',
+        background: 'var(--color-surface)',
+        color: 'var(--color-text)',
+        fontSize: 'var(--font-size-sm)',
+        width: '100%',
+        resize: 'vertical',
+        ...style,
+      }}
+      {...rest}
+    />
+  );
+});
+"""
+
+_PRIMITIVE_BODIES["Checkbox"] = """
+export function Checkbox({ label, checked, onChange, disabled, error }) {
+  return (
+    <label className="lz-checkbox" style={{
+      display: 'inline-flex', gap: 'var(--space-2)',
+      alignItems: 'center', fontSize: 'var(--font-size-sm)',
+      color: 'var(--color-text)', cursor: disabled ? 'not-allowed' : 'pointer',
+      opacity: disabled ? 0.6 : 1,
+    }}>
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        aria-invalid={error ? 'true' : undefined}
+        onChange={(e) => onChange && onChange(e.target.checked, e)}
+        style={{ accentColor: 'var(--color-primary)' }}
+      />
+      {label}
+    </label>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Radio"] = """
+export function Radio({ label, value, checked, onChange, disabled, name }) {
+  return (
+    <label className="lz-radio" style={{
+      display: 'inline-flex', gap: 'var(--space-2)',
+      alignItems: 'center', fontSize: 'var(--font-size-sm)',
+      color: 'var(--color-text)', cursor: disabled ? 'not-allowed' : 'pointer',
+      opacity: disabled ? 0.6 : 1,
+    }}>
+      <input
+        type="radio"
+        name={name}
+        value={value}
+        checked={checked}
+        disabled={disabled}
+        onChange={() => onChange && onChange(value)}
+        style={{ accentColor: 'var(--color-primary)' }}
+      />
+      {label}
+    </label>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Switch"] = """
+export function Switch({ checked, onChange, disabled, label }) {
+  return (
+    <label className="lz-switch" style={{
+      display: 'inline-flex', gap: 'var(--space-2)', alignItems: 'center',
+      cursor: disabled ? 'not-allowed' : 'pointer', fontSize: 'var(--font-size-sm)',
+    }}>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={!!checked}
+        disabled={disabled}
+        onClick={() => onChange && onChange(!checked)}
+        style={{
+          width: '2.4rem', height: '1.3rem', borderRadius: '999px',
+          border: '1px solid var(--color-border)', position: 'relative',
+          background: checked ? 'var(--color-primary)' : 'var(--color-surface-muted)',
+          cursor: 'inherit', padding: 0,
+        }}
+      >
+        <span style={{
+          position: 'absolute', top: '1px', left: checked ? 'calc(100% - 1.1rem)' : '1px',
+          width: '0.95rem', height: '0.95rem', borderRadius: '50%',
+          background: 'var(--color-surface)', transition: 'left 120ms ease',
+          boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
+        }} />
+      </button>
+      {label}
+    </label>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Modal"] = """
+import { useEffect } from 'react';
+
+export function Modal({ open, onClose, title, children, footer }) {
+  useEffect(() => {
+    if (!open || !onClose) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+  return (
+    <div className="lz-modal-overlay" role="presentation"
+      onClick={onClose}
+      style={{
+        position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        zIndex: 1000, padding: 'var(--space-4)',
+      }}>
+      <div className="lz-modal" role="dialog" aria-modal="true"
+        aria-label={title}
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: 'var(--color-surface)', color: 'var(--color-text)',
+          borderRadius: 'var(--radius-lg)', maxWidth: '34rem', width: '100%',
+          padding: 'var(--space-5)', boxShadow: 'var(--shadow-lg, 0 8px 24px rgba(0,0,0,0.25))',
+        }}>
+        {title ? (
+          <h2 style={{ margin: 0, marginBottom: 'var(--space-3)',
+            fontSize: 'var(--font-size-lg)' }}>{title}</h2>
+        ) : null}
+        <div>{children}</div>
+        {footer ? (
+          <div style={{ marginTop: 'var(--space-4)', display: 'flex',
+            gap: 'var(--space-2)', justifyContent: 'flex-end' }}>{footer}</div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Dialog"] = """
+import { Modal } from './Modal.jsx';
+import { Button } from './Button.jsx';
+
+export function Dialog({ open, title, body, confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel', onConfirm, onCancel, busy = false }) {
+  return (
+    <Modal open={open} onClose={onCancel} title={title}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onCancel}>{cancelLabel}</Button>
+          <Button onClick={onConfirm} loading={busy}>{confirmLabel}</Button>
+        </>
+      }>
+      {body}
+    </Modal>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Table"] = """
+export function Table({ columns, rows, empty }) {
+  const cols = columns || [];
+  if (!rows || rows.length === 0) {
+    return empty || <p style={{ color: 'var(--color-text-muted)' }}>Nothing here yet.</p>;
+  }
+  return (
+    <table className="lz-table" style={{
+      width: '100%', borderCollapse: 'collapse', fontSize: 'var(--font-size-sm)',
+    }}>
+      <thead>
+        <tr>
+          {cols.map((c) => (
+            <th key={c.key || c} style={{ textAlign: 'left',
+              padding: 'var(--space-2) var(--space-3)',
+              borderBottom: '2px solid var(--color-border)',
+              color: 'var(--color-text-muted)' }}>
+              {c.label || c}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row, i) => (
+          <tr key={row.id != null ? row.id : i}>
+            {cols.map((c) => (
+              <td key={c.key || c} style={{ padding: 'var(--space-2) var(--space-3)',
+                borderBottom: '1px solid var(--color-border)' }}>
+                {c.render ? c.render(row) : row[c.key || c]}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Card"] = """
+export function Card({ title, actions, children, style }) {
+  return (
+    <section className="lz-card" style={{
+      background: 'var(--color-surface)', color: 'var(--color-text)',
+      border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)',
+      padding: 'var(--space-5)', ...style,
+    }}>
+      {(title || actions) ? (
+        <header style={{ display: 'flex', justifyContent: 'space-between',
+          alignItems: 'center', gap: 'var(--space-3)',
+          marginBottom: children ? 'var(--space-4)' : 0 }}>
+          {title ? <h3 style={{ margin: 0,
+            fontSize: 'var(--font-size-md)' }}>{title}</h3> : <span />}
+          {actions}
+        </header>
+      ) : null}
+      {children}
+    </section>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Badge"] = """
+const TONES = {
+  neutral: { background: 'var(--color-surface-muted)', color: 'var(--color-text)' },
+  success: { background: 'var(--color-success-muted, rgba(46,160,67,0.15))', color: 'var(--color-success)' },
+  warning: { background: 'var(--color-warning-muted, rgba(187,128,9,0.15))', color: 'var(--color-warning)' },
+  danger: { background: 'var(--color-danger-muted, rgba(218,54,51,0.15))', color: 'var(--color-danger)' },
+};
+
+export function Badge({ tone = 'neutral', children }) {
+  const style = TONES[tone] || TONES.neutral;
+  return (
+    <span className="lz-badge" style={{
+      ...style, display: 'inline-block', padding: '0 var(--space-2)',
+      borderRadius: '999px', fontSize: 'var(--font-size-xs)',
+      lineHeight: '1.6', whiteSpace: 'nowrap',
+    }}>
+      {children}
+    </span>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Alert"] = """
+const TONES = {
+  info: 'var(--color-info)',
+  success: 'var(--color-success)',
+  warning: 'var(--color-warning)',
+  error: 'var(--color-danger)',
+};
+
+export function Alert({ tone = 'info', title, children, onClose }) {
+  const color = TONES[tone] || TONES.info;
+  return (
+    <div className="lz-alert" role={tone === 'error' ? 'alert' : 'status'} style={{
+      borderLeft: '3px solid ' + color,
+      background: 'var(--color-surface-muted)',
+      color: 'var(--color-text)', borderRadius: 'var(--radius-sm)',
+      padding: 'var(--space-3) var(--space-4)', display: 'flex',
+      gap: 'var(--space-3)', alignItems: 'flex-start',
+      fontSize: 'var(--font-size-sm)',
+    }}>
+      <div style={{ flex: 1 }}>
+        {title ? <strong style={{ display: 'block',
+          marginBottom: 'var(--space-1)' }}>{title}</strong> : null}
+        {children}
+      </div>
+      {onClose ? (
+        <button type="button" onClick={onClose} aria-label="Dismiss"
+          style={{ background: 'none', border: 'none', cursor: 'pointer',
+            color: 'var(--color-text-muted)', fontSize: 'var(--font-size-md)' }}>
+          ×
+        </button>
+      ) : null}
+    </div>
+  );
+}
+"""
+
+
+_PRIMITIVE_BODIES["Toast"] = """
+import { useEffect } from 'react';
+import { Alert } from './Alert.jsx';
+
+export function Toast({ message, tone = 'info', duration = 4000, onClose }) {
+  useEffect(() => {
+    if (!onClose) return undefined;
+    const t = setTimeout(onClose, duration);
+    return () => clearTimeout(t);
+  }, [duration, onClose]);
+
+  if (!message) return null;
+  return (
+    <div className="lz-toast" style={{
+      position: 'fixed', bottom: 'var(--space-4)', right: 'var(--space-4)',
+      zIndex: 1100, maxWidth: '24rem',
+    }}>
+      <Alert tone={tone} onClose={onClose}>{message}</Alert>
+    </div>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Spinner"] = """
+export function Spinner({ size = '1.2rem', label = 'Loading' }) {
+  return (
+    <span className="lz-spinner" role="status" aria-label={label} style={{
+      display: 'inline-block', width: size, height: size,
+      border: '2px solid var(--color-border)',
+      borderTopColor: 'var(--color-primary)',
+      borderRadius: '50%', animation: 'lz-spin 0.8s linear infinite',
+    }} />
+  );
+}
+
+const sheet = document.createElement('style');
+sheet.textContent = '@keyframes lz-spin { to { transform: rotate(360deg); } }';
+document.head.appendChild(sheet);
+"""
+
+_PRIMITIVE_BODIES["EmptyState"] = """
+export function EmptyState({ title, description, action }) {
+  return (
+    <div className="lz-empty" style={{
+      textAlign: 'center', padding: 'var(--space-8) var(--space-4)',
+      color: 'var(--color-text-muted)',
+    }}>
+      <div aria-hidden="true" style={{ fontSize: '2rem',
+        marginBottom: 'var(--space-3)' }}>∅</div>
+      {title ? <h3 style={{ margin: 0, color: 'var(--color-text)',
+        fontSize: 'var(--font-size-md)' }}>{title}</h3> : null}
+      {description ? <p style={{ margin: 'var(--space-2) 0 0' }}>{description}</p> : null}
+      {action ? <div style={{ marginTop: 'var(--space-4)' }}>{action}</div> : null}
+    </div>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Pagination"] = """
+export function Pagination({ page = 1, pageCount = 1, onChange }) {
+  if (pageCount <= 1) return null;
+  const go = (p) => {
+    const next = Math.min(Math.max(1, p), pageCount);
+    if (next !== page && onChange) onChange(next);
+  };
+  const window_ = [];
+  for (let p = Math.max(1, page - 2); p <= Math.min(pageCount, page + 2); p += 1) {
+    window_.push(p);
+  }
+  return (
+    <nav className="lz-pagination" aria-label="Pagination" style={{
+      display: 'flex', gap: 'var(--space-1)', alignItems: 'center',
+      justifyContent: 'center', fontSize: 'var(--font-size-sm)',
+    }}>
+      <button type="button" onClick={() => go(page - 1)} disabled={page <= 1}
+        aria-label="Previous page"
+        style={{ background: 'none', border: '1px solid var(--color-border)',
+          borderRadius: 'var(--radius-sm)', padding: 'var(--space-1) var(--space-2)',
+          cursor: page <= 1 ? 'not-allowed' : 'pointer' }}>
+        ‹
+      </button>
+      {window_.map((p) => (
+        <button key={p} type="button" onClick={() => go(p)}
+          aria-current={p === page ? 'page' : undefined}
+          style={{
+            border: '1px solid ' + (p === page ? 'var(--color-primary)' : 'var(--color-border)'),
+            background: p === page ? 'var(--color-primary)' : 'transparent',
+            color: p === page ? 'var(--color-primary-contrast, #fff)' : 'var(--color-text)',
+            borderRadius: 'var(--radius-sm)', padding: 'var(--space-1) var(--space-2)',
+            cursor: 'pointer',
+          }}>
+          {p}
+        </button>
+      ))}
+      <button type="button" onClick={() => go(page + 1)} disabled={page >= pageCount}
+        aria-label="Next page"
+        style={{ background: 'none', border: '1px solid var(--color-border)',
+          borderRadius: 'var(--radius-sm)', padding: 'var(--space-1) var(--space-2)',
+          cursor: page >= pageCount ? 'not-allowed' : 'pointer' }}>
+        ›
+      </button>
+    </nav>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Tabs"] = """
+export function Tabs({ tabs = [], active, onChange }) {
+  return (
+    <div className="lz-tabs" role="tablist" style={{
+      display: 'flex', gap: 'var(--space-1)',
+      borderBottom: '1px solid var(--color-border)',
+    }}>
+      {tabs.map((t) => {
+        const id = typeof t === 'object' ? t.id : t;
+        const label = typeof t === 'object' ? t.label : t;
+        const selected = id === active;
+        return (
+          <button key={id} type="button" role="tab" aria-selected={selected}
+            onClick={() => onChange && onChange(id)}
+            style={{
+              background: 'none', border: 'none', cursor: 'pointer',
+              padding: 'var(--space-2) var(--space-3)',
+              color: selected ? 'var(--color-primary)' : 'var(--color-text-muted)',
+              borderBottom: '2px solid ' +
+                (selected ? 'var(--color-primary)' : 'transparent'),
+              fontSize: 'var(--font-size-sm)',
+            }}>
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Tooltip"] = """
+export function Tooltip({ label, children }) {
+  return (
+    <span className="lz-tooltip" tabIndex={0} title={label}
+      style={{ position: 'relative', display: 'inline-flex' }}>
+      {children}
+    </span>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Dropdown"] = """
+import { useEffect, useRef, useState } from 'react';
+
+export function Dropdown({ trigger, items = [], onSelect }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDoc = (e) => {
+      if (root.current && !root.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, [open]);
+
+  return (
+    <div className="lz-dropdown" ref={root} style={{ position: 'relative' }}>
+      <span onClick={() => setOpen((v) => !v)}>{trigger}</span>
+      {open ? (
+        <ul role="menu" style={{
+          position: 'absolute', top: '100%', left: 0, zIndex: 900,
+          margin: 'var(--space-1) 0 0', padding: 'var(--space-1) 0',
+          listStyle: 'none', minWidth: '10rem',
+          background: 'var(--color-surface)', color: 'var(--color-text)',
+          border: '1px solid var(--color-border)',
+          borderRadius: 'var(--radius-sm)',
+          boxShadow: 'var(--shadow-md, 0 4px 12px rgba(0,0,0,0.15))',
+        }}>
+          {items.map((it) => (
+            <li key={it.id || it.label}>
+              <button type="button" role="menuitem"
+                onClick={() => { setOpen(false); onSelect && onSelect(it); }}
+                style={{
+                  display: 'block', width: '100%', textAlign: 'left',
+                  background: 'none', border: 'none', cursor: 'pointer',
+                  padding: 'var(--space-2) var(--space-3)',
+                  color: 'inherit', fontSize: 'var(--font-size-sm)',
+                }}>
+                {it.label}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Avatar"] = """
+export function Avatar({ name = '', src, size = '2.2rem' }) {
+  const initials = name.trim().split(/\\s+/).slice(0, 2)
+    .map((w) => w[0] ? w[0].toUpperCase() : '').join('') || '?';
+  if (src) {
+    return (
+      <img className="lz-avatar" src={src} alt={name} width={size} height={size}
+        style={{ borderRadius: '50%', objectFit: 'cover', display: 'inline-block' }} />
+    );
+  }
+  return (
+    <span className="lz-avatar" aria-label={name} style={{
+      width: size, height: size, borderRadius: '50%',
+      display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+      background: 'var(--color-surface-muted)', color: 'var(--color-text)',
+      fontSize: 'var(--font-size-xs)', overflow: 'hidden',
+    }}>
+      {initials}
+    </span>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Breadcrumb"] = """
+export function Breadcrumb({ items = [] }) {
+  return (
+    <nav className="lz-breadcrumb" aria-label="Breadcrumb" style={{
+      fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)',
+      display: 'flex', gap: 'var(--space-2)', flexWrap: 'wrap',
+    }}>
+      {items.map((it, i) => (
+        <span key={i} style={{ display: 'inline-flex', gap: 'var(--space-2)' }}>
+          {i > 0 ? <span aria-hidden="true">/</span> : null}
+          {it.href && i < items.length - 1 ? (
+            <a href={it.href} style={{ color: 'var(--color-primary)' }}>{it.label}</a>
+          ) : (
+            <span aria-current={i === items.length - 1 ? 'page' : undefined}>
+              {it.label}
+            </span>
+          )}
+        </span>
+      ))}
+    </nav>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Label"] = """
+export function Label({ htmlFor, required, children }) {
+  return (
+    <label className="lz-label" htmlFor={htmlFor} style={{
+      display: 'block', fontSize: 'var(--font-size-xs)',
+      color: 'var(--color-text-muted)', marginBottom: 'var(--space-1)',
+    }}>
+      {children}
+      {required ? <span aria-hidden="true" style={{ color: 'var(--color-danger)' }}> *</span> : null}
+    </label>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Field"] = """
+import { Label } from './Label.jsx';
+
+export function Field({ id, label, required, error, hint, children }) {
+  return (
+    <div className="lz-field" style={{ marginBottom: 'var(--space-4)' }}>
+      {label ? <Label htmlFor={id} required={required}>{label}</Label> : null}
+      {children}
+      {error ? (
+        <p role="alert" style={{ margin: 'var(--space-1) 0 0',
+          color: 'var(--color-danger)', fontSize: 'var(--font-size-xs)' }}>
+          {error}
+        </p>
+      ) : hint ? (
+        <p style={{ margin: 'var(--space-1) 0 0',
+          color: 'var(--color-text-muted)', fontSize: 'var(--font-size-xs)' }}>
+          {hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Icon"] = """
+const PATHS = {
+  check: 'M20 6L9 17l-5-5',
+  x: 'M18 6L6 18M6 6l12 12',
+  chevronDown: 'M6 9l6 6 6-6',
+  chevronLeft: 'M15 18l-6-6 6-6',
+  chevronRight: 'M9 18l6-6-6-6',
+  plus: 'M12 5v14M5 12h14',
+  search: 'M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z',
+  trash: 'M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6',
+  edit: 'M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7m-4-9l4 4L10 16H6v-4l10-10z',
+};
+
+export function Icon({ name, size = '1em', label }) {
+  const d = PATHS[name];
+  if (!d) return null;
+  return (
+    <svg className="lz-icon" width={size} height={size} viewBox="0 0 24 24"
+      role={label ? 'img' : undefined} aria-label={label}
+      aria-hidden={label ? undefined : 'true'}
+      fill="none" stroke="currentColor" strokeWidth="2"
+      strokeLinecap="round" strokeLinejoin="round">
+      <path d={d} />
+    </svg>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Link"] = """
+export function Link({ href, external, children, ...rest }) {
+  const safe = typeof href === 'string' && href;
+  if (external && safe && !safe.startsWith('/')) {
+    return (
+      <a className="lz-link" href={safe} target="_blank" rel="noopener noreferrer"
+        style={{ color: 'var(--color-primary)' }} {...rest}>
+        {children}
+      </a>
+    );
+  }
+  return (
+    <a className="lz-link" href={safe}
+      style={{ color: 'var(--color-primary)' }} {...rest}>
+      {children}
+    </a>
+  );
+}
+"""
+
+_PRIMITIVE_BODIES["Divider"] = """
+export function Divider({ vertical = false, label }) {
+  const base = {
+    background: 'var(--color-border)', border: 'none', margin: 0, flex: 'none',
+  };
+  const style = vertical
+    ? { ...base, width: '1px', alignSelf: 'stretch' }
+    : { ...base, width: '100%', height: '1px' };
+  if (label) {
+    return (
+      <div role="separator" style={{ display: 'flex', alignItems: 'center',
+        gap: 'var(--space-3)', color: 'var(--color-text-muted)',
+        fontSize: 'var(--font-size-xs)' }}>
+        <hr style={style} />
+        {label}
+        <hr style={style} />
+      </div>
+    );
+  }
+  return <hr role="separator" style={style} />;
+}
+"""
+
+_PRIMITIVE_BODIES["Skeleton"] = """
+export function Skeleton({ width = '100%', height = '1rem', rounded }) {
+  return (
+    <span className="lz-skeleton" aria-hidden="true" style={{
+      display: 'inline-block', width, height,
+      borderRadius: rounded || 'var(--radius-sm)',
+      background: 'linear-gradient(90deg, var(--color-surface-muted) 25%, ' +
+        'var(--color-border) 50%, var(--color-surface-muted) 75%)',
+      backgroundSize: '200% 100%',
+      animation: 'lz-shimmer 1.4s ease infinite',
+    }} />
+  );
+}
+
+const sheet = document.createElement('style');
+sheet.textContent = '@keyframes lz-shimmer { 0% { background-position: 200% 0; } ' +
+  '100% { background-position: -200% 0; } }';
+document.head.appendChild(sheet);
+"""
+
+
+_PRIMITIVE_PURPOSES = {
+    "Button": "clickable action with primary/secondary/danger/ghost variants and a loading state",
+    "Input": "single-line text entry with an invalid state",
+    "Select": "dropdown selection from options (strings or {value,label})",
+    "Textarea": "multi-line text entry with an invalid state",
+    "Checkbox": "boolean toggle with label",
+    "Radio": "single choice inside a named group",
+    "Switch": "on/off toggle with label",
+    "Modal": "overlay dialog with Escape and overlay-click closing",
+    "Dialog": "confirmation modal built on Modal and Button",
+    "Table": "column-driven table with an empty state",
+    "Card": "surface with optional title and actions",
+    "Badge": "short status chip in four tones",
+    "Alert": "inline message in four tones with optional dismiss",
+    "Toast": "transient Alert pinned to the viewport corner",
+    "Spinner": "aria-labelled loading indicator",
+    "EmptyState": "explicit empty screen with optional action",
+    "Pagination": "windowed page navigation with prev/next",
+    "Tabs": "tablist that reports the active id",
+    "Tooltip": "hover/focus hint via title on a focusable span",
+    "Dropdown": "click-outside-aware menu",
+    "Avatar": "image or initials circle",
+    "Breadcrumb": "labelled path with links",
+    "Label": "form label with a required marker",
+    "Field": "label + control + error/hint composition",
+    "Icon": "stroke icons for the small fixed path set",
+    "Link": "anchor with a safe external variant (noopener)",
+    "Divider": "horizontal/vertical rule with optional label",
+    "Skeleton": "shimmer placeholder for loading layouts",
+}
+
+
+def ui_primitive_sources() -> dict[str, str]:
+    """
+    The whole ui package as {repo-relative path: file content}.
+
+    Called by the executor before the first instruction runs; the files are
+    engine-authored (CMP-UI-001) so every `import { X } from '../ui/X'` the
+    contract demands resolves from the very first build. Deterministic: the
+    same profile version always yields the same bytes.
+    """
+    sources: dict[str, str] = {}
+    for name in sorted(BASE_COMPONENTS):
+        body = _PRIMITIVE_BODIES.get(name)
+        if body is None:
+            raise RuntimeError(
+                f"BASE_COMPONENTS names {name!r} but no primitive body is "
+                "shipped -- the contract and the package must not drift")
+        sources[f"{UI_DIR}/{name}.jsx"] = _ui_source(name, body)
+    exports = "\n".join(f"export {{ {n} }} from './{n}.jsx';"
+                        for n in sorted(BASE_COMPONENTS))
+    sources[UI_INDEX_FILE] = (
+        "// Barrel for the frozen ui package -- engine-authored (CMP-UI-001).\n"
+        + exports + "\n")
+    manifest = {
+        "package": UI_DIR,
+        "authored_by": "lazarus engine (deterministic; CMP-UI-001)",
+        "contract": UI_CONTRACT_FILE,
+        "tokens": TOKENS_FILE,
+        "components": [
+            {"name": name, "file": f"src/ui/{name}.jsx",
+             "purpose": _PRIMITIVE_PURPOSES[name]}
+            for name in sorted(BASE_COMPONENTS)
+        ],
+    }
+    sources[UI_MANIFEST_FILE] = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    return sources
+
+
+PRIMITIVE_FILES: tuple[str, ...] = tuple(
+    f"{UI_DIR}/{name}.jsx" for name in sorted(BASE_COMPONENTS))
+
+# The primitives package joins the frozen set: engine-authored bootstrap
+# output that neither live edit's hot deploy nor the repair pass may touch,
+# and no instruction may write (isa.check_protection guards the prefix).
+PROTECTED_FILES = PROTECTED_FILES + (UI_INDEX_FILE, UI_MANIFEST_FILE) \
+    + PRIMITIVE_FILES
 
 
 def describe() -> dict:

@@ -60,7 +60,10 @@ def test_the_whole_program_builds(project, blueprint, program):
     assert report["complete"] is True
     assert report["halted"] == ""
     assert (report["done"], report["failed"], report["pending"]) == (84, 0, 0)
-    assert len(report["files"]) == 61
+    # 61 planned writes + the 30 engine-authored ui-package files
+    # (28 primitives + index.js + manifest.json) that CMP-UI-001 ships
+    # before the first instruction runs.
+    assert len(report["files"]) == 91
     # 84 instructions, 6 of them checkpoints, which cost nothing.
     assert model.calls == 78
 

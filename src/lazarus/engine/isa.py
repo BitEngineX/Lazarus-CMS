@@ -65,7 +65,17 @@ PRELOADED = ("const:profile",)
 CONST_OWNER = {
     "const:tokens": "EMIT_TOKENS",
     "const:ui_contract": "EMIT_UI_CONTRACT",
+    # CMP-UI-001: the real primitives package ships with the engine; the
+    # contract instruction is the one writer that anchors its dependency.
+    "const:ui_primitives": "EMIT_UI_CONTRACT",
 }
+
+# CMP-UI-001: the ui primitives package is engine-authored bootstrap output
+# (profile.ui_primitive_sources writes it before the first instruction runs).
+# No instruction may write into it -- the one historical exception is the
+# contract document itself, written by EMIT_UI_CONTRACT during bootstrap.
+UI_PACKAGE_PREFIX = "frontend/src/ui/"
+UI_CONTRACT_WRITER_OP = "EMIT_UI_CONTRACT"
 
 _ADDRESS_RE = re.compile(r"^(rom|const|ram|fs):([A-Za-z0-9_][A-Za-z0-9_./-]*)$")
 
@@ -482,6 +492,12 @@ def check_protection(instructions: list[dict]) -> list[str]:
             if segment == "fs":
                 if name == "EXTEND":
                     continue  # legal by construction; the chain is checked below
+                if (target.startswith("fs:" + UI_PACKAGE_PREFIX)
+                        and name != UI_CONTRACT_WRITER_OP):
+                    problems.append(
+                        f"{addr} ({name}) writes {target} inside the frozen "
+                        f"ui package - the primitives are engine-authored "
+                        f"and no instruction may rewrite them")
                 if target in file_writers:
                     problems.append(
                         f"{target} is written twice, at {file_writers[target]} "
