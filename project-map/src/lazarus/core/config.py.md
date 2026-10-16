@@ -209,3 +209,7 @@ append به `models` (با setdefault) و save. کلید مدل plaintext در c
 ## بسته‌شدن WEBCLI-05 (PR #46)
 
 سه متد تازه روی `Config` بعد از `set_password`: `credential_epoch()` (خواندن شمارندهٔ ابطال سمت‌سرور، پیش‌فرض 0)، `bump_credential_epoch()` (افزایش + save — هر نشستِ مهرشده با epoch کهنه می‌میرد) و `rotate_secret_key()` (کلید امضای نشست تازه + save — هر کوکی امضاشده با کلید قبلی فوراً امضایش می‌شکند). هر دو در فایل config پایدارند؛ ابطال از restart جان سالم می‌برد.
+
+## بسته‌شدن CORE-PERSIST-003 (PR #48)
+
+ثابت‌های `_PRIVATE_DIR_MODE = 0o700` و `_PRIVATE_FILE_MODE = 0o600` (هم‌خانوادهٔ CORE-PERSIST-001 در memory): `_quarantine` بایت‌های خراب را با `atomic_write_text` می‌نویسد (0600 از لحظهٔ تولد، بدون پنجرهٔ replace→chmod) و `_harden_private_state` در `__init__` زیر قفل، `config.json`، `config.json.broken` و `config.json.tmp*` سرگردان قدیمی را 0600 و دایرکتوری مشترک را 0700 می‌کند — حتی وقتی Config اولین سازندهٔ آن است. همهٔ chmodها OSError-tolerant. نیمهٔ temp خودِ یافته قبلاً با CORE-PERSIST-002 بسته شده بود.
