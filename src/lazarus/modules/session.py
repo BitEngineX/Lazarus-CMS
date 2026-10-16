@@ -744,7 +744,15 @@ class Session:
                 self._settle(PROPOSAL_REVIEW)
                 raise
 
-            quick = (blueprint or {}).get("quick")
+            # PB-04: the quick branch is taken on the artifact's
+            # authoritative mode, not on the historical presence of a
+            # `quick` telemetry key -- a standard run that inherited a
+            # quick checkpoint used to be announced as a complete quick
+            # design while its completed list held standard units.
+            if blueprint_engine.blueprint_mode(blueprint) == "quick":
+                quick = (blueprint or {}).get("quick") or {}
+            else:
+                quick = None
             if quick:
                 # Complete by construction: degrade fills every gap from the
                 # template pack, so the standard completeness ledger does not

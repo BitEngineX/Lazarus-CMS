@@ -155,3 +155,8 @@
 > نویسنده: عامل STATE · PR: agent/state/pb03-resume-fingerprint
 
 تابع تازهٔ `proposal_fingerprint(proposal)` — هش canonical نسخه‌دار (`fp1:` + sha256 ترانهاده‌شده) از brief (بدون `assumptions`) و پاسخ‌های تأییدشده (id→answer از project_proposal). `build_blueprint` آن را در `data["source"]["fingerprint"]` ذخیره می‌کند و هنگام resume علاوه بر نام مقایسه می‌کند: mismatch (هم‌نام اما متن تغییرکرده) → fresh reset با پیام صادقانه. checkpointهای بی‌اثرانگشتِ قدیمی به چک نام برمی‌گردند و از save بعدی اثر انگشت می‌گیرند (سازگاری رو به جلو). quick_blueprint همیشه fresh است و تغییر نکرده است.
+## به‌روزرسانی STATE — PB-04: mode نویسندهٔ مطلق (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb04-mode-authority
+
+تابع تازهٔ `blueprint_mode(data)` — discrimiator مرجع: `data["mode"]` اگر quick/standard باشد؛ در نبود آن (artifactهای قدیمی) fallback به presence کلید quick. هر دو نویسنده مهر می‌زنند: `build_blueprint` → `data["mode"]="standard"`، `quick_blueprint` → `"quick"`. `build_blueprint` با resume روی artifact quick → fresh rebuild با پیام صادقانه (گذار Quick→Standard دیگر state quick را به ارث نمی‌برد). `blueprint_report` فقط در mode==quick بلوک quick را گزارش می‌کند — artifact استاندارد با کلید legacy دیگر خود را quick کامل معرفی نمی‌کند.

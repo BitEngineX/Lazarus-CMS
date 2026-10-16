@@ -441,3 +441,8 @@ opening از `program = projects.read_json(project.program_path, default={})` (�
 > نویسنده: عامل STATE · PR: agent/state/pb10-quick-stop
 
 شاخهٔ quick در `_run_proposal` پس از بازگشت `proposal_engine.quick()` نشان `quick_stopped` را می‌بیند و به‌جای گیت PROPOSAL_REVIEW برای سندی که هرگز نوشته نشد، به IDLE + پیام «متوقف/دوباره بفرست» می‌نشیند (هم‌سان با فرود استاندارد). کامنت قدیمی «quick همیشه سند کامل ذخیره می‌کند» اکنون به صراحت برای مسیر غیر-stop معتبر است.
+## به‌روزرسانی STATE — PB-04: شاخهٔ quick session بر اساس mode (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb04-mode-authority
+
+شاخهٔ تصمیم در `_run_blueprint` (خطوط ~726-740) از `blueprint.get("quick")` به `blueprint_engine.blueprint_mode(blueprint) == "quick"` تغییر کرد — وجود کلید تاریخی دیگر فرود «quick کامل» را برای ران استانداردِ ناقص نمی‌خرد.
