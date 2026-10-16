@@ -32,6 +32,12 @@ PROJECTS_DIRNAME = "projects"
 CURRENT_POINTER = ".current"
 
 _SLUG_MAX = 48
+# MRT-06: a disambiguated slug is the 48-char prefix, a hyphen and the
+# 12-char name digest -- 61 characters. The shape check `load` applies must
+# admit that form while still refusing anything that is not a plain ASCII
+# slug (the old `slug == slugify(slug)` round-trip silently rejected every
+# hash-suffixed slug, because slugify truncates the digest off again).
+_SLUG_SHAPE = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 
 # Names Windows refuses to use for a directory, whatever the filesystem says.
 _RESERVED = {"con", "prn", "aux", "nul", "clock$"}
@@ -116,6 +122,11 @@ class Project:
             self._write_meta({
                 "slug": self.slug,
                 "name": self._name or self.slug,
+                # MRT-06: the lossless identity of the FULL name -- the slug
+                # is a 48-char truncation and two different names can agree
+                # on it. Existing metadata is never rewritten, so a project
+                # created before this key existed simply keeps its shape.
+                "name_key": _name_key(self._name or self.slug),
                 "created": time.time(),
             })
         return self
@@ -173,16 +184,67 @@ def projects_dir(config) -> Path:
     return Path(config.base_dir) / PROJECTS_DIRNAME
 
 
+def _name_key(name: str) -> str:
+    """
+    The identity of a project name, over its FULL normalized text (MRT-06).
+
+    The slug is a 48-character truncation, so it is a lossy key: two distinct
+    names can agree on it. This is the lossless twin -- the same normalization
+    slugify applies, minus the truncation, hashed. Recorded in the project's
+    metadata at creation, it lets `get()` tell "the project you already have"
+    from "a different request that happens to share your first 48 characters".
+    """
+    text = (name or "").strip().lower()
+    normalized = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+    return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:12]
+
+
+def _same_project(project: Project, name: str) -> bool:
+    """
+    Does an existing directory belong to this name?
+
+    The metadata's `name_key` decides. Projects created before MRT-06 carry
+    no key, so the recorded display name is the identity of last resort --
+    a legacy project whose meta name matches is still the same project.
+    A directory with no readable metadata is nobody's: refuse to adopt it.
+    """
+    meta = project._read_meta()
+    key = meta.get("name_key")
+    if key:
+        return key == _name_key(name)
+    recorded = meta.get("name") or ""
+    return bool(recorded) and recorded == name
+
+
 def get(config, name: str) -> Project:
-    """The project for a display name, created if it is not there yet."""
+    """
+    The project for a display name, created if it is not there yet.
+
+    MRT-06: the slug truncates at 48 characters, so two different long
+    names can map to one slug. Landing on an existing directory is only
+    "the same project again" when the recorded identity matches; anything
+    else gets a disambiguated slug -- the truncated prefix plus the full
+    name's digest -- so its files never meet the other project's.
+    """
     slug = slugify(name)
     project = Project(projects_dir(config) / slug, name=name)
+    if project.exists() and not _same_project(project, name):
+        slug = f"{slug}-{_name_key(name)}"
+        project = Project(projects_dir(config) / slug, name=name)
     return project.create(name=name)
 
 
 def load(config, slug: str) -> Project | None:
-    """An existing project by slug, or None. Rejects anything but a slug."""
-    if not slug or slug != slugify(slug):
+    """
+    An existing project by slug, or None. Rejects anything but a slug.
+
+    The gate is structural (MRT-06): plain lowercase ASCII with hyphens,
+    short enough to be a real directory name, never a reserved device
+    name. That admits both the classic 48-char slugs and the hash-
+    suffixed ones collision disambiguation produces, and refuses `..`,
+    separators and every other path game in one regex.
+    """
+    if not slug or not _SLUG_SHAPE.match(slug) or slug in _RESERVED:
         return None
     project = Project(projects_dir(config) / slug)
     return project if project.exists() else None
