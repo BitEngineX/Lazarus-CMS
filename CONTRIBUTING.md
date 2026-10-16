@@ -43,7 +43,8 @@ test: regression for 4-file repair cascade
 git clone https://github.com/MohannaFateh/Lazarus-CMS.git
 cd Lazarus-CMS
 python -m pip install -e ".[dev]"   # نصب با وابستگی‌های تست
-pytest -q                            # ۲۲۱ تست، کاملاً آفلاین، بدون کلید API
+pytest -q                            # کاملاً آفلاین، بدون کلید API — شمارش را از خروجی pytest بگیرید، عدد ثابت در سند ننویسید
+python -m lazarus.engine.test_runner --offline   # خودآزمایی موتور: 221/221 (این عددِ harness است، نه pytest)
 lazarus                              # اجرای سرور روی 127.0.0.1:5000
 ```
 
