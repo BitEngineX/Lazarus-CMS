@@ -205,3 +205,7 @@ append به `models` (با setdefault) و save. کلید مدل plaintext در c
 > نویسنده: عامل STATE · PR: agent/state/cp004-schema-gates
 
 `_load()` پس از json.loads نوع ریشه را الزام می‌کند: هر JSON قابل‌parse که dict نیست (`[]`، null، رشته، عدد) قرنطینهٔ `config.json.broken` می‌شود (متد تازهٔ `_quarantine`) و Config به‌عنوان first-run بالا می‌آید — قبلاً `_migrate` روی اولین `.get` می‌مرد و startup را با خود می‌برد. `_migrate()` اکنون پیش از مصرف، ظروف حساس را نرمال می‌کند: `api` (dict)، `models` (لیست فقط از dictها)، `trust_proxy` (bool)، و `fast_mode.stage_budgets` (dict) — هر ناسازگاری به پیش‌فرض بازمی‌گردد و فلگ changed ذخیره را triggering می‌کند. شمارش‌های ۱۱۲-۱۵۲ قدیم به همین خطوط منتقل شد.
+
+## بسته‌شدن WEBCLI-05 (PR #46)
+
+سه متد تازه روی `Config` بعد از `set_password`: `credential_epoch()` (خواندن شمارندهٔ ابطال سمت‌سرور، پیش‌فرض 0)، `bump_credential_epoch()` (افزایش + save — هر نشستِ مهرشده با epoch کهنه می‌میرد) و `rotate_secret_key()` (کلید امضای نشست تازه + save — هر کوکی امضاشده با کلید قبلی فوراً امضایش می‌شکند). هر دو در فایل config پایدارند؛ ابطال از restart جان سالم می‌برد.
