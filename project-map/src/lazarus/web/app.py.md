@@ -430,3 +430,7 @@ bucket توکن حداقلی درون-حافظه، کلیدخورده با هو�
 ## ۱۱) بسته‌شدن WEBCLI-06 (PR #49)
 
 route ریشهٔ اپ output (`GET /`) دیگر `is_file()` symlink-دنبال‌کن نمی‌زند و از همان `_safe_output_path` مسیرهای named عبور می‌کند؛ helper تازهٔ `_read_output_file` خواندن را با `O_NOFOLLOW` انجام می‌دهد تا جاسوسی symlink در پنجرهٔ resolve→read در زمان open رد شود (404)؛ فالبک پلتفرم‌های بدون فلگ: خواندن ساده (مستند در docstring). رگرسیون: `tests/test_webcli06_output_root.py` (۴ پروب).
+
+## ۱۲) بسته‌شدن WEBCLI-08 (PR #50)
+
+`LoginGuard` محدودشده شد: `GUARD_MAX_IDENTITIES = 512` + `_evict_overflow` (حذف کم‌فعال‌ترین هویت بعد از prune)، `GUARD_FLUSH_SECONDS = 5` با `_flush` debounce (record → dirty + checkpoint در پنجره؛ is_limited → flush تنبل؛ reset → checkpoint فوری). ثابت‌های `GLOBAL_LOGIN_MAX = 32` و allowlist `trusted_proxies` از WEBCLI-03 (PR #47) پابرجاست. رگرسیون: `tests/test_webcli08_guard_bounds.py` (۵ پروب).
