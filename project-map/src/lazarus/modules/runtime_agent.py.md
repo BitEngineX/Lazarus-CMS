@@ -154,3 +154,7 @@ Side effects: نوشتن فایل؛ بدون ثبت لاگ/step؛ بدون ذخ�
 - `modules.repair.Repair` (پس از فیکس MRT-01: با شیء Project مستقیم و سازگار؛ قبلاً ناسازگار با امضای آن بود — بخش ۷، یافتهٔ ۱).
 - `modules.executor.extract_code` (۱۸۸).
 - قرارداد فراخوان: `ask(prompt, system=..., max_tokens=...)`؛ `job.stopping`؛ `subprocess.Popen` با `terminate/wait/kill`.
+
+## بسته‌شدن MRT-10 (PR #57)
+
+`_restart_site(project_src)` از lifecycle رسمی per-project عبور می‌کند: `runtime.stop` (قرارداد pidfile-token) + `runtime.start` و URL از `status()` دوباره ثبت می‌شود؛ مسیر قدیمی terminate-only برای فراخوان‌های legacy با handle ثبت‌شده باقی است. رأی نهایی agent با یک پروب آزاد پس از حلقه تصمیم می‌گیرد (restart ممکن است بعد از آخرین راند فرود بیاید) — سایتی که هنوز ۵۰۰ می‌دهد ok=False است مهم نیست چند فایل rewrite شده. در toolchain.build رأی agent یک Step واقعی است که `ok` بیلد را می‌بندد (crash همچنان غیرگیت‌کننده — قرارداد MRT-01)؛ URL زنده پس از فاز از status تازه می‌شود و ثبت URL هر بیلد در finally پاک می‌شود تا بیلد بعدیِ همان پردازه مسموم نشود. پروب‌ها: `tests/test_mrt10_agent_repair.py` (۴ پروب شامل دو اجرای کامل install-harness).
