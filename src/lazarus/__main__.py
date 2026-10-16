@@ -34,7 +34,12 @@ def _debug_allowed(host: str, debug: bool) -> bool:
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="lazarus", description="AI-Powered CMS")
+    parser = argparse.ArgumentParser(
+        prog="lazarus", description="AI-Powered CMS",
+        epilog="Trust model: this app serves a SINGLE trusted administrator. "
+               "There is no user/tenant separation -- every authenticated "
+               "session shares the history, jobs, config and output. Keep "
+               "the instance private (audit finding WEBCLI-09).")
     parser.add_argument("--host", default="127.0.0.1",
                         help="bind address (default: 127.0.0.1; anything "
                              "beyond loopback needs --expose-insecure)")

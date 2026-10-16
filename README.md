@@ -14,6 +14,15 @@
 - `modules/` — ماشین حالت گفتگو (Session)، اجراکننده (Executor)، سیستم تعمیر (Repair)، صف کارها (Jobs)
 - `web/` — رابط Flask با CSRF، rate-limit و مدیریت تنظیمات
 
+## مدل اعتماد (WEBCLI-09)
+
+این محصول برای **یک اپراتور واحدِ قابل اعتماد** طراحی شده است. در معماری وجود ندارد و وجودش هدف نیست:
+
+- حساب ادمین فقط یکی است؛ هیچ مفهوم user/tenant/owner در session، job، history، config و دایرکتوری خروجی وجود ندارد.
+- همهٔ state در سطح پردازه/home مشترک است: هر نشست احراز‌هویت‌شده به کل history، همهٔ jobها (poll و stop) و کل config دسترسی دارد.
+
+بنابراین **instance را بین کاربران یا تیم‌ها به اشتراک نگذارید** و آن را خصوصی نگه دارید (loopback، یا reverse proxy با TLS برای یک اپراتور). اشتراک‌گذاری با یک principal غیرقابل‌اعتماد، confidentiality و integrity را فوراً می‌شکند — این یک limitation مستند است، نه یک باگ قابل‌فیکس با یک فلگ. جداسازی واقعی چندکاربره/چند-tenant نیازمند تغییر طراحی (identity پایدار، RBAC، namespace مستقل برای config/key/memory/output و `owner_id` روی jobها) است.
+
 ## اجرا
 
 ```bash
