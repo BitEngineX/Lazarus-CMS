@@ -338,6 +338,25 @@ def _check_data_model(data: dict, issues: list) -> None:
 
 
 
+def _route_shape(path) -> str:
+    """
+    A route with every parameter segment collapsed to one shape.
+
+    `<slug>`, `{id}` and `:id` all mean "some parameter here" -- the UI
+    stage writes them one way, the API stage another, and both are the
+    same route to the router that will serve them.
+    """
+    return re.sub(r"<[^<>]*>|\{[^{}]*\}|:[A-Za-z_]\w*", "<*>", str(path or ""))
+
+
+def _parse_call(call) -> tuple[str, str] | None:
+    """`"METHOD /path"` out of a screen call, or None when unparseable."""
+    parts = str(call).strip().split(None, 1)
+    if len(parts) != 2 or not parts[0] or not parts[1].startswith("/"):
+        return None
+    return parts[0].upper(), parts[1]
+
+
 def _check_api_and_flows(data: dict, issues: list) -> None:
     method_ids = all_method_ids(data)
 
@@ -364,6 +383,31 @@ def _check_api_and_flows(data: dict, issues: list) -> None:
                     _issue(issues, unit, "unknown_call",
                            f'use case {use_case.get("id")} step {step.get("step")} '
                            f'calls "{target}", which does not exist')
+
+    # PB-07: a screen's calls must resolve to endpoints that exist. The
+    # audit's repro: "POST /api/ghost" validated with zero issues -- the
+    # "METHOD /path" strings the UI stage produces were never parsed.
+    served: dict[tuple[str, str], bool] = {}
+    for endpoint in (data.get("api") or {}).get("endpoints") or []:
+        method = str(endpoint.get("method") or "").upper()
+        served[(method, _route_shape(endpoint.get("path")))] = True
+
+    for screen in ((data.get("ui") or {}).get("screens") or []):
+        if not isinstance(screen, dict):
+            continue
+        unit = f'screen:{screen.get("id")}'
+        for call in screen.get("calls") or []:
+            parsed = _parse_call(call)
+            if parsed is None:
+                _issue(issues, unit, "malformed_call",
+                       f'screen {screen.get("id")} calls {str(call)!r}, which '
+                       'is not written "METHOD /path"')
+                continue
+            method, route = parsed
+            if (method, _route_shape(route)) not in served:
+                _issue(issues, unit, "unknown_endpoint",
+                       f'screen {screen.get("id")} calls {method} {route}, '
+                       "which is not an endpoint in this design")
 
 
 
