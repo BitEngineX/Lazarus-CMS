@@ -93,7 +93,7 @@ def test_chat_11th_message_inside_window_is_429(auth_client):
 
 
 # ===== lock 4: the active key must not leave for a chosen URL =====
-# WEBCLI-01 (PR #22) closed the exfil path: a key the server vouches for
+# WEBCLI-01 (PR #23) closed the exfil path: a key the server vouches for
 # never travels to a URL the page supplies, so this lock runs as a normal
 # test from now on. The xfail marker from the TDC-01 finding is gone; team
 # QA still owns the CI-level "XPASS = failure" policy on top.
