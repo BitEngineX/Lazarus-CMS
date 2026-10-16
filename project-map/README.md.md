@@ -74,3 +74,7 @@
 
 - **چه چیزی به آن ارجاع می‌دهد:** با Grep در `src/` و `tests/` هیچ ارجاع کدی به README ریشه پیدا نشد؛ ارجاع‌های متنی موجود در قالب‌ها (base.html/login.html/setup.html) و fonts.css به سند جداگانهٔ `web/static/fonts/README.md` هستند و `profiles/flask_react_sqlite.py:520` README.md پروژهٔ خروجی کاربر را تولید می‌کند. صفحهٔ گیت‌هاب و (در صورت تنظیم `readme`) PyPI مصرف‌کنندهٔ انسانی این فایل‌اند.
 - **این فایل به چه چیزی ارجاع می‌دهد:** `CONTRIBUTING.md`، `docs/REVIEW_PLAN.md`، پوشه‌های `src/lazarus/engine|modules|web` و entry point `lazarus` (تعریف‌شده در `pyproject.toml`).
+
+## بسته‌شدن TDC-06 (PR #70)
+
+همگام‌سازی مستندات با کد و CI: نسخهٔ README به ۵٫۱۴٫۰ رسید با ارجاع به `lazarus.__version__` به‌عنوان مرجع یکتا (pyproject از همان می‌خواند)؛ CONTRIBUTING و AGENT_WORKFLOW دیگر عدد ۲۲۱ را به pytest نسبت نمی‌دهند — شمارش pytest از خروجی خودش گرفته می‌شود و «۲۲۱» صراحتاً به harness موتور (`test_runner --offline` → 221/221) اختصاص یافت؛ در چک‌لیست پیش‌ازپرواز T8.2، «429 passed + 1 xpassed» مُهر تاریخی دورهٔ T8.2 برچسب خورد نه بیس‌لاین فعلی. آرتیفکت‌های ممیزی (`docs/audit/**`) به‌عنوان سند تاریخی دست‌نخورده ماندند.

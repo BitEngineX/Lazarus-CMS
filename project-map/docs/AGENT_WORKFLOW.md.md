@@ -120,3 +120,7 @@ Markdown است؛ وابستگی مفهومی/ارجاعی:
 - **چه چیزهایی به آن ارجاع می‌دهند:** هیچ فایل کدی؛ در زنجیرهٔ اسناد، `docs/TASKS.md` و `docs/REVIEW_PLAN.md` و `scripts/setup_agent_board.py` همان مدل Issue/برچسب/میلستون را پیاده می‌کنند (بورد ساخته‌شده در Task 24 با `fastmode_kickoff_issues.py` هم مدل مشابهی داشت). با Grep در `src/` و `tests/` هیچ ارجاعی به این فایل یافت نشد.
 - **چه چیزهایی را ارجاع می‌دهد:** Issue #6، #7–#12، #13–#20؛ `docs/TASKS.md`؛ `CONTRIBUTING.md`؛ `.github/pull_request_template.md`؛ Milestones فاز ۰..۸؛ API GitHub با `GH_TOKEN`.
 - **قراردادهای مشترک:** الگوی برنچ `agent/<X>/...` و کامنت `/claim` بعداً در worklog (Task 25: «Claim با کامنت روی #2 و #3») دقیقاً مطابق همین سند به‌کار رفت.
+
+## بسته‌شدن TDC-06 (PR #70)
+
+همگام‌سازی مستندات با کد و CI: نسخهٔ README به ۵٫۱۴٫۰ رسید با ارجاع به `lazarus.__version__` به‌عنوان مرجع یکتا (pyproject از همان می‌خواند)؛ CONTRIBUTING و AGENT_WORKFLOW دیگر عدد ۲۲۱ را به pytest نسبت نمی‌دهند — شمارش pytest از خروجی خودش گرفته می‌شود و «۲۲۱» صراحتاً به harness موتور (`test_runner --offline` → 221/221) اختصاص یافت؛ در چک‌لیست پیش‌ازپرواز T8.2، «429 passed + 1 xpassed» مُهر تاریخی دورهٔ T8.2 برچسب خورد نه بیس‌لاین فعلی. آرتیفکت‌های ممیزی (`docs/audit/**`) به‌عنوان سند تاریخی دست‌نخورده ماندند.
