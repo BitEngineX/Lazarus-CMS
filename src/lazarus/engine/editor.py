@@ -33,7 +33,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat as stat_module
 import time
+from itertools import count
 
 from .lib import atomic_write
 
@@ -59,6 +61,19 @@ MAX_FILE_BYTES = 2_000_000
 MAX_FILES = 2_000
 
 JOURNAL_NAME = "editor_journal.json"
+
+# Descriptor-safe confinement (EDT-PATH-002) needs POSIX openat semantics:
+# O_NOFOLLOW refuses a link component at open time and O_DIRECTORY keeps the
+# parent walk on directories only. Where both exist, writes land by rename()
+# inside a pinned directory fd -- a parent swapped to a symlink between
+# preflight and write cannot redirect them, because the fd IS the parent the
+# preflight vetted. On platforms without these flags the editor keeps its
+# historical preflight-only checks; that platform limitation is documented in
+# the file's project-map entry.
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_DESCRIPTOR_SAFE = bool(_NOFOLLOW) and bool(_O_DIRECTORY)
+_TMP_SEQ = count()
 
 
 class EditorError(RuntimeError):
@@ -170,15 +185,133 @@ class Editor:
             raise EditorError(f"path is inside the editor's own state: {path}")
         return full
 
+    # ───────────── descriptor-safe confinement (EDT-PATH-002) ─────────────
+
+    def _open_parent(self, path: str):
+        """
+        The directory fd of `path`'s final component's parent, walked one
+        component at a time under O_NOFOLLOW, plus that component's name.
+
+        A text path can only promise what the filesystem held when the check
+        ran; a directory fd pins the actual inode chain the write will land
+        in. Missing intermediate directories are created as the walk descends
+        (mkdir under dir_fd, preserving `_put`'s old makedirs behaviour), and
+        any component that is a link fails the open with ELOOP -- the same
+        refusal `_full()` gives at preflight time, now enforced at write time.
+        """
+        relative = _vet_relative(path)
+        parts = relative.split("/")
+        if ".lazarus" in parts:
+            raise EditorError(f"path is inside the editor's own state: {path}")
+        try:
+            fd = os.open(self.root, os.O_RDONLY | _O_DIRECTORY | _NOFOLLOW)
+        except OSError as exc:
+            raise EditorError(f"project root is not a safe directory: {path}") from exc
+        for part in parts[:-1]:
+            try:
+                nested = os.open(part, os.O_RDONLY | _O_DIRECTORY | _NOFOLLOW,
+                                 dir_fd=fd)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(part, 0o777, dir_fd=fd)
+                except FileExistsError:
+                    pass  # someone created it first; opening below decides
+                try:
+                    nested = os.open(part, os.O_RDONLY | _O_DIRECTORY
+                                     | _NOFOLLOW, dir_fd=fd)
+                except OSError as exc:
+                    os.close(fd)
+                    raise EditorError(
+                        f"symlink in path, refused: {path}") from exc
+            except OSError as exc:
+                os.close(fd)
+                raise EditorError(f"symlink in path, refused: {path}") from exc
+            os.close(fd)
+            fd = nested
+        return fd, parts[-1]
+
+    def _stat_entry(self, parent_fd, name):
+        """None (absent), 'file' or 'link' for `name` inside the directory
+        fd -- never following a link to decide."""
+        try:
+            st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        return "link" if stat_module.S_ISLNK(st.st_mode) else "file"
+
+    def _confined_read_bytes(self, parent_fd, name, path):
+        """The entry's bytes through the pinned directory fd, links refused."""
+        try:
+            fd = os.open(name, os.O_RDONLY | _NOFOLLOW, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise EditorError(f"symlink in path, refused: {path}") from exc
+        with os.fdopen(fd, "rb") as handle:
+            return handle.read()
+
+    def _write_confined(self, parent_fd, name, text, path) -> None:
+        """Land `text` by rename() inside the pinned directory (EDT-PATH-002).
+
+        The temp is created O_CREAT|O_EXCL|O_NOFOLLOW on the same dir_fd at
+        0600 (the mode the mkstemp it replaces always produced), written, then
+        os.replace'd onto the final name with both dir_fds pinned. rename()
+        swaps the directory entry itself and never follows a symlink
+        destination, so a parent swapped to a link after preflight cannot
+        redirect the bytes: this fd is the parent the preflight vetted.
+        """
+        tmp = f".{name}.tmp{os.getpid()}x{next(_TMP_SEQ)}"
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _NOFOLLOW,
+                     0o600, dir_fd=parent_fd)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        except BaseException:
+            try:
+                os.unlink(tmp, dir_fd=parent_fd)
+            except OSError:
+                pass
+            raise
+
+    def _back_up_fd(self, parent_fd, name, path, *, existed):
+        """Copy the current bytes aside through the pinned directory fd.
+        Returns None when there was nothing to save."""
+        if not self._journal_on or not existed:
+            return None
+        data = self._confined_read_bytes(parent_fd, name, path)
+        if data is None:
+            return None
+        os.makedirs(self._backup_dir, exist_ok=True)
+        backup_name = f"{len(self._entries):04d}_{path.replace('/', '__')}"
+        with open(os.path.join(self._backup_dir, backup_name), "wb") as handle:
+            handle.write(data)
+        return backup_name
+
     # ──────────────────────────── reading ─────────────────────────────
 
     def exists(self, path: str) -> bool:
+        if _DESCRIPTOR_SAFE:
+            parent_fd, name = self._open_parent(path)
+            try:
+                return self._stat_entry(parent_fd, name) == "file"
+            finally:
+                os.close(parent_fd)
         try:
             return os.path.isfile(self._full(path))
         except EditorError:
             return False
 
     def read(self, path: str) -> str:
+        if _DESCRIPTOR_SAFE:
+            parent_fd, name = self._open_parent(path)
+            try:
+                if self._stat_entry(parent_fd, name) != "file":
+                    raise EditorError(f"no such file: {path}")
+                data = self._confined_read_bytes(parent_fd, name, path)
+            finally:
+                os.close(parent_fd)
+            return data.decode("utf-8")
         full = self._full(path)
         if not os.path.isfile(full):
             raise EditorError(f"no such file: {path}")
@@ -286,7 +419,37 @@ class Editor:
             raise EditorError(f"project already holds {MAX_FILES} files")
 
     def _put(self, path: str, full: str, text: str, op: str) -> None:
-        """The single point where bytes reach the disk."""
+        """The single point where bytes reach the disk.
+
+        On POSIX this is descriptor-confined (EDT-PATH-002): the parent chain
+        is walked under O_NOFOLLOW, the previous bytes (if any) are backed up
+        through that same fd, and the new bytes land by rename() inside it.
+        The audit's race -- a parent directory swapped to a symlink between
+        `_full()` and the write -- now dies right here, because the fd pins
+        the directory the preflight actually vetted. The existence decisions
+        (create refuses an existing entry, extend requires one) are re-made
+        under the fd, so they cannot race the write either. On platforms
+        without openat/O_NOFOLLOW the historical preflight-only path remains.
+        """
+        if _DESCRIPTOR_SAFE:
+            parent_fd, name = self._open_parent(path)
+            try:
+                state = self._stat_entry(parent_fd, name)
+                if state == "link":
+                    raise EditorError(f"symlink in path, refused: {path}")
+                if op == "create" and state is not None:
+                    raise EditorError(f"already exists: {path} "
+                                      "(use overwrite() or extend() to change it)")
+                if op == "extend" and state is None:
+                    raise EditorError(
+                        f"cannot extend a file that is not there: {path}")
+                backup = self._back_up_fd(parent_fd, name, path,
+                                          existed=state == "file")
+                self._write_confined(parent_fd, name, text, path)
+                self._record(op, path, backup)
+            finally:
+                os.close(parent_fd)
+            return
         backup = self._back_up(path, full)
         os.makedirs(os.path.dirname(full) or self.root, exist_ok=True)
         atomic_write(full, text)
@@ -337,6 +500,17 @@ class Editor:
         return path
 
     def delete(self, path: str) -> str:
+        if _DESCRIPTOR_SAFE:
+            parent_fd, name = self._open_parent(path)
+            try:
+                if self._stat_entry(parent_fd, name) != "file":
+                    raise EditorError(f"no such file: {path}")
+                backup = self._back_up_fd(parent_fd, name, path, existed=True)
+                os.unlink(name, dir_fd=parent_fd)
+            finally:
+                os.close(parent_fd)
+            self._record("delete", path, backup)
+            return path
         full = self._full(path)
         if not os.path.isfile(full):
             raise EditorError(f"no such file: {path}")
@@ -432,9 +606,35 @@ class Editor:
         return self.undo(len(self._entries) - mark)
 
     def _reverse(self, entry: dict) -> None:
-        full = self._full(entry["path"])
         backup = entry.get("backup")
 
+        if _DESCRIPTOR_SAFE:
+            if backup is None:
+                # Nothing was there before, so the reverse of writing it is
+                # to remove it. A file already gone is the desired end state,
+                # not a failure - undo has to be safe to run twice.
+                parent_fd, name = self._open_parent(entry["path"])
+                try:
+                    if self._stat_entry(parent_fd, name) == "file":
+                        os.unlink(name, dir_fd=parent_fd)
+                finally:
+                    os.close(parent_fd)
+                return
+            source = os.path.join(self._backup_dir, backup)
+            if not os.path.isfile(source):
+                raise EditorError(f"backup for {entry['path']} is missing; "
+                                  f"cannot undo without inventing its contents")
+            with open(source, "rb") as handle:
+                data = handle.read()
+            parent_fd, name = self._open_parent(entry["path"])
+            try:
+                self._write_confined(parent_fd, name,
+                                     data.decode("utf-8"), entry["path"])
+            finally:
+                os.close(parent_fd)
+            return
+
+        full = self._full(entry["path"])
         if backup is None:
             # Nothing was there before, so the reverse of writing it is to
             # remove it. A file already gone is the desired end state, not a

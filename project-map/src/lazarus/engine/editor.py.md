@@ -198,6 +198,17 @@ docstring کلاس (۱۱۹–۱۲۷): «Every file operation the build is allowe
 - **کد مرده / TODO / FIXME:** یافت نشد؛ امنیت: ردِ symlink کامپوننت‌به‌کامپوننت + رد مسیر state + write-once، سه لایهٔ دفاعی واقعی‌اند؛ تنها نکته: `_vet_relative` پسوند «نقطه/فاصلهٔ پایان» را می‌گیرد (خط ۹۶) که درست است، و `_FORBIDDEN` نویسه‌های یونیکد خاص (RTL overrides، zero-width) را نمی‌گیرد — خطر ساخت فایل‌های گیج‌کننده در UI ولی نه حملهٔ مسیر. (ریسک کم)
 - **سازگاری با سیستم:** `modules/toolchain.py` و repair و live_edit همه از همین Editor می‌گذرند (ادعای docstring «the storage layer the executor is built on»)؛ تست `tests/test_editor.py` رفتارها را قفل می‌کند و T7.10 فاز ۲ سرنوشت undo/rollback/mark را تصمیم گرفت.
 
+### به‌روزرسانی بازبینی — بسته‌شدن EDT-PATH-002 (PR #32)
+
+یافتهٔ TOCTOU دفتر ممیزی (بازتولید رسمی: تعویض `root/backend` با symlink خارجی میان `_full()` و `_put()` → `OUTSIDE_WRITTEN`) با **PR #32** بسته شد؛ فایل از ۴۷۶ به ۶۷۵ خط رسید. معماری تازهٔ confinement برای بازبینی بعدی:
+
+- لایهٔ تازه پس از `_full()`: `_open_parent` (زنجیرهٔ کامپوننت‌ها زیر `O_NOFOLLOW|O_DIRECTORY` با mkdir(dir_fd) برای میانه‌های غایب) → fd والدِ پین‌شده + نام مؤلفهٔ آخر؛ هر لینک ELOOP می‌دهد و همان پیام ردِ preflight را می‌گیرد.
+- `_write_confined`: temp با `O_CREAT|O_EXCL|O_NOFOLLOW` روی همان dir_fd در 0600 (همان mode که mkstemp قبلی می‌ساخت) و commit با `os.replace(src_dir_fd, dst_dir_fd)` — rename خودِ entry را عوض می‌کند و هرگز symlink مقصد را دنبال نمی‌کند؛ پس swap پس از preflight فقط می‌تواند byteها را در همان دایرکتوری vetted بنشاند.
+- تصمیم‌های وجود (create رد موجود، extend نیاز به موجود) زیر همان fd گرفته می‌شوند؛ `read/exists/delete/_reverse` (بازگردانی undo/rollback) از همان مسیر پین‌شده می‌روند؛ backup خواندن هم از fd.
+- فالبک non-POSIX (بدون O_NOFOLLOW/O_DIRECTORY): مسیر تاریخی preflight-only، به‌صورت صریح محدودیت پلتفرم ثبت شده.
+- رگرسیون: `tests/test_editor_confinement.py` — replay تعویض والد برای create/overwrite/extend، دو سناریوی delete (پیش از open → رد؛ پس از open → چسبیدن به fd)، لینک مؤلفهٔ آخر، undo از مسیر پین‌شده. تست crash قدیمی (`test_a_failed_write_leaves_the_previous_bytes_whole`) به نقطهٔ commit تازه (`_write_confined`) و فالبک قدیمی هک شد.
+- باقی‌ماندهٔ مرتبط: نوشتن journal/backup (زیر `.lazarus/`) هنوز text-path است (محتوا رد ممیزی است نه byteهای مدل) — hardening بعدی، نه بخش این یافته.
+
 ## ۸) اتصال‌ها
 
 - **چه فایل‌هایی این را import می‌کنند:** Grep در `src/` و `tests/` برای `from .editor import`/`from lazarus.engine.editor`/`Editor(`: `src/lazarus/modules/toolchain.py` (ساخت Editor هر build)، `src/lazarus/engine/compiler_runner.py`/`assembler` مسیر dry-run (read_or_none برای EXTEND)، `src/lazarus/modules/repair.py` (overwrite/extend در repair)، `src/lazarus/modules/live_edit.py` (پچ‌های ویرایش زنده)، `tests/test_editor.py` (۳۰۷ خط — قفل کامل رفتارها) و بخش‌هایی از `tests/test_runtime_repair.py`.

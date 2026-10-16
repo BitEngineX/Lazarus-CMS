@@ -130,6 +130,15 @@ docstring کلاس (خطوط ۱۶–۱۹): `Persistent memory - stores conversat
 - **نام «memory» و جداسازی کاربر:** حافظهٔ global در home؛ بدون جداسازی کاربر/پروژه (سند deep-analysis خط ۱۶۷ هم همین را ثبت کرده). فعلاً تک‌کاربره است.
 - **TODO/FIXME:** یافت نشد.
 
+### به‌روزرسانی بازبینی — بسته‌شدن CORE-PERSIST-001 (PR #21)
+
+یافتهٔ «خط ۵۷ — نبود chmod» بالا همان **CORE-PERSIST-001 (P0)** دفتر ممیزی مستقل است — بازتولید رسمی: `0755 ~/.lazarus/memory` و دو فایل `0644` زیر umask 022 (docs/audit/subreports/01-core-persistence.md). بسته شد با **PR #21** (`agent/sec/core-persist-001`، کامیت a2f4111) و آزمون رگرسیون `tests/test_memory_permissions.py` (سه سناریو: حالت تازه زیر umask 022، مهاجرت چیدمان قدیمی 0755/0644 در startup، مجوز `.broken`). تغییرات ساختاری برای بازبینی بعدی:
+
+- ثابت‌های تازهٔ ماژول: `_PRIVATE_DIR_MODE = 0o700`، `_PRIVATE_FILE_MODE = 0o600`؛ به‌علاوه `log = logging.getLogger(__name__)`.
+- `__init__` (خطوط ۳۳–۴۵): `mkdir(mode=0o700)` + chmod صریح دایرکتوری (چون mode مربوط به mkdir زیر umask ماسک می‌شود) + مهاجرت startup هر `*.json*` موجود به 0600؛ کمکی جدید `_enforce_private_mode` (بدون اثر روی non-POSIX).
+- نوشتن: `_atomic_write` قبلی (temp ثابت با `write_text`) حذف شد؛ جایش `_private_write_text` — temp یکتای `mkstemp` در همان دایرکتوری، متولد 0600 مستقل از umask، سپس `os.replace`؛ مقصد mode را به ارث می‌برد، پس فایل خصوصی هرگز حتی موقتی world-readable نیست. `.broken` هم از همین مسیر می‌گذرد.
+- فایل از ۱۰۷ به ۱۶۰ خط رسید؛ دروازه‌ها هنگام PR: pytest ۵۳۸ pass + 1 xpassed (XPASS شناخته‌شدهٔ TDC-01، مالک QA) و runner آفلاین ۲۲۱/۲۲۱ با صفر کال API.
+
 ## ۸) اتصال‌ها
 
 - **چه چیزی آن را import/فراخوانی می‌کند (Grep):** `src/lazarus/core/__init__.py` (خط ۳، re-export)؛ `src/lazarus/web/app.py` (تولید `Memory()` برای تاریخچهٔ چت و مسیر پاک‌سازی)؛ `src/lazarus/engine/proposal_runner.py` (جمع‌آوری شرح/تاریخچه در CLI)؛ `tests/test_memory.py` (۴۴ خط، تست‌های round-trip/سقف/clear). مصرف غیرمستقیم: قالب‌های چت از طریق `/api/chat-history`.

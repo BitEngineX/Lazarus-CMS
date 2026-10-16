@@ -335,7 +335,7 @@ def test_test_saved_model_uses_its_own_key(auth_client, app_ctx, monkeypatch):
         def json():
             return {"choices": [{"message": {"content": "ok"}}]}
 
-    def fake_post(url, headers=None, json=None, timeout=None):
+    def fake_post(url, headers=None, json=None, **kw):
         seen["url"] = url
         seen["auth"] = (headers or {}).get("Authorization")
         return FakeResponse()
@@ -505,6 +505,8 @@ def test_fetch_models_refuses_plain_http_to_a_remote_host(auth_client,
 
 def test_fetch_models_allows_https(auth_client, monkeypatch):
     seen = {}
+    monkeypatch.setattr("lazarus.web.app._host_resolves_public",
+                        lambda host: True)
 
     def fake_get(url, headers=None, **kw):
         seen["url"], seen["auth"] = url, (headers or {}).get("Authorization")
@@ -532,6 +534,8 @@ def test_fetch_models_respects_the_allowlist(auth_client, app_ctx,
     _, cfg, _ = app_ctx
     cfg.data["api_url_allowlist"] = ["api.openai.com"]
     cfg.save()
+    monkeypatch.setattr("lazarus.web.app._host_resolves_public",
+                        lambda host: False)  # not reached: allowlist refuses
     monkeypatch.setattr("lazarus.web.app.requests.get", _never_leaves)
     r = _post_json(auth_client, "/api/fetch-models",
                    {"api_url": "https://attacker.example/v1",
@@ -555,6 +559,8 @@ def test_test_model_refuses_the_active_key_to_a_remote_http_url(
 
 
 def test_test_model_allows_https(auth_client, monkeypatch):
+    monkeypatch.setattr("lazarus.web.app._host_resolves_public",
+                        lambda host: True)
     monkeypatch.setattr(
         "lazarus.web.app.requests.post",
         lambda *a, **kw: _FakeResp(
@@ -876,6 +882,9 @@ def test_compile_error_is_translated_honestly(auth_client, monkeypatch):
 
 def test_fetch_models_translates_network_errors(auth_client, monkeypatch):
     import requests
+
+    monkeypatch.setattr("lazarus.web.app._host_resolves_public",
+                        lambda host: True)
 
     def refuse(*a, **kw):
         raise requests.exceptions.ConnectionError("refused to 10.0.0.1")

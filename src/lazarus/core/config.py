@@ -131,9 +131,12 @@ class Config:
 
         self.data.setdefault("api", {"url": "", "key": "", "model": "mimo-v2.5-free"})
         self.data.setdefault("models", [])
-        # Destinations an API key may be sent to, beyond https and loopback.
-        # Empty means "any https host"; hosts here may also use plain http
-        # (a LAN provider, say). Read by web.app._key_destination_error.
+        # Destinations an API key may be sent to, beyond the strict defaults
+        # (https must resolve to a public address, plain http is loopback-only
+        # unless named here). Hosts on this list are operator-vouched: they
+        # may also receive keys over plain http (a LAN provider, say) and skip
+        # the public-IP resolution check. Empty means "no shortcuts" -- NOT
+        # "any https host". Read by web.app._key_destination_error.
         self.data.setdefault("api_url_allowlist", [])
         self.data.setdefault("domain", "")
         self.data.setdefault("trust_proxy", False)

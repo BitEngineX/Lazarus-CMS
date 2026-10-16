@@ -5,6 +5,21 @@ import os
 from . import __version__
 
 
+def _bind_gate(host: str, allow_insecure: bool) -> bool:
+    """Whether this --host may boot the built-in dev servers directly.
+
+    Anything beyond loopback puts the session cookie, the CSRF token and
+    every chat word on the network in plaintext (WEBCLI-02): Werkzeug has
+    no TLS and the session cookie ships without Secure over plain http.
+    The supported production contract is loopback plus a TLS reverse proxy
+    in front; binding wider is refused unless explicitly acknowledged for
+    this one run with --expose-insecure.
+    """
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return True
+    return allow_insecure
+
+
 def _debug_allowed(host: str, debug: bool) -> bool:
     """Whether the Werkzeug debugger may run for this host.
 
@@ -21,11 +36,29 @@ def _debug_allowed(host: str, debug: bool) -> bool:
 def main():
     parser = argparse.ArgumentParser(prog="lazarus", description="AI-Powered CMS")
     parser.add_argument("--host", default="127.0.0.1",
-                        help="bind address (default: 127.0.0.1, use 0.0.0.0 to expose)")
+                        help="bind address (default: 127.0.0.1; anything "
+                             "beyond loopback needs --expose-insecure)")
     parser.add_argument("--port", type=int, default=5000, help="port (default: 5000)")
+    parser.add_argument("--expose-insecure", action="store_true",
+                        help="allow a non-loopback bind despite plain-HTTP "
+                             "transport (no TLS, no Secure cookie). The "
+                             "supported contract is loopback + TLS proxy.")
     parser.add_argument("--version", action="version",
                         version=f"lazarus-cms {__version__}")
     args = parser.parse_args()
+
+    if not _bind_gate(args.host, args.expose_insecure):
+        print()
+        print(f"  ✋ Refusing to bind {args.host} without TLS.")
+        print("     The built-in server speaks plain HTTP: the session cookie,")
+        print("     CSRF token and chat text would cross the network unencrypted")
+        print("     (independent audit finding WEBCLI-02).")
+        print()
+        print("     Supported contract: keep the default 127.0.0.1 and put a TLS")
+        print("     reverse proxy (nginx/caddy) in front.")
+        print("     To accept the risk for this run only: --expose-insecure")
+        print()
+        raise SystemExit(2)
 
     from .core.config import Config
     from .web.app import create_app, start_output_app
@@ -76,6 +109,8 @@ def main():
         print()
         print("  ⚠️  Bound to 0.0.0.0 — reachable from the network.")
         print("      Anyone who can reach this port sees the login page.")
+        print("      Plain HTTP: the session cookie travels without Secure —")
+        print("      put a TLS reverse proxy in front for anything real.")
     print()
     print("  💡 Press Ctrl+C to stop")
     print()

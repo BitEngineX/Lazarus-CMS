@@ -19,8 +19,10 @@
 ```bash
 pip install -e .          # نصب
 lazarus                   # اجرای سرور روی http://127.0.0.1:5000
-lazarus --host 0.0.0.0 --port 8080
+lazarus --host 0.0.0.0 --port 8080 --expose-insecure   # ریسک HTTP خام را می‌پذیرد
 ```
+
+اتصال غیر-loopback بدون `--expose-insecure` رد می‌شود: سرور داخلی TLS ندارد و کوکی نشست بدون `Secure` سفر می‌کند. قرارداد پشتیبانی‌شده برای production، loopback + reverse proxy با TLS است (در آن حالت کوکی `Secure` و هدر HSTS خودکار فعال می‌شوند).
 
 اولین اجرا setup ادمین را نشان می‌دهد؛ مدل API (مثلاً GLM) را در تنظیمات وارد کنید و از صفحهٔ چت سایت بسازید.
 

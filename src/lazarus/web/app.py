@@ -1,7 +1,9 @@
 """Web Application - Flask UI"""
 import hmac
+import ipaddress
 import json
 import secrets
+import socket
 import threading
 import time
 from collections import OrderedDict
@@ -392,31 +394,88 @@ def _friendly_error(exc) -> str:
     return text if len(text) <= 200 else text[:197] + "..."
 
 
-def _key_destination_error(config, api_url):
+def _origin(parsed):
+    """(scheme, host, effective port): equality means the same server would
+    answer -- all the config-origin shortcut in /api/test-model needs."""
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    return (parsed.scheme, (parsed.hostname or "").lower(), port)
+
+
+def _host_resolves_public(host):
+    """WEBCLI-01's SSRF half: True only when every address `host` resolves
+    to is globally routable. Loopback/private/link-local/reserved answers,
+    and resolution failure itself, are fail-closed refusals."""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if not ip.is_global:
+            return False
+    return True
+
+
+def _key_destination_error(config, api_url, *, server_side=False,
+                           pasted_key=True):
     """
-    Why the API key must not travel to `api_url`, or None when it may.
+    Why an API key must not travel to `api_url`, or None when it may.
 
     /api/test-model and /api/fetch-models are the two routes that put a key
-    into an outbound request's Authorization header with a URL the page
-    supplies -- the proven exfil path (the active key reached attacker.example
-    from a probe with an empty api_key, because the route fell back to the
-    saved one). The rule: https everywhere, plain http only for loopback
-    hosts -- a local Ollama or LM Studio is a legitimate provider -- and
-    anything else only if the operator named it in `api_url_allowlist`.
+    into an outbound request's Authorization header. WEBCLI-01 splits the
+    rule into two independent gates:
+
+    1. Pairing. A key the server vouches for -- the active one or a saved
+       model's -- only travels to a destination config itself chose (the
+       saved model's stored url, or the active entry's own origin). A
+       client-chosen URL gets pasted keys only; that fallback-to-active-key
+       onto a page-supplied URL was the proven exfil path.
+    2. Destination safety for client-chosen URLs: https everywhere, plain
+       http only for loopback hosts -- a local Ollama or LM Studio is a
+       legitimate provider -- or hosts the operator named in
+       `api_url_allowlist`; a non-allowlisted https host must resolve to
+       publicly routable addresses, so the page gains no SSRF primitive
+       against internal https services. An empty allowlist now means "no
+       shortcuts", not "any https host".
     """
     parsed = urlparse(api_url)
     if parsed.scheme not in ("http", "https"):
         return "فقط URL با http/https پذیرفته می‌شود"
+    if "@" in (parsed.netloc or ""):
+        # userinfo has no business in a provider URL and quietly rebinds
+        # whose host the reader thinks they are looking at.
+        return "URL نامعتبر است"
     host = (parsed.hostname or "").lower()
     if not host:
         return "URL نامعتبر است"
     allowlist = [h.lower() for h in (config.data.get("api_url_allowlist") or [])
                  if isinstance(h, str)]
+    if server_side:
+        # Config vouches for the host; only the transport policy applies.
+        if parsed.scheme == "https":
+            return None
+        if host in ("localhost", "127.0.0.1", "::1") or host in allowlist:
+            return None
+        return ("کلید API به این URL می‌رود؛ ارسال کلید فقط به https، "
+                "میزبان محلی یا دامنهٔ مجاز در api_url_allowlist مجاز است")
+    if not pasted_key:
+        return ("کلید ذخیره‌شده فقط به نشانی ثبت‌شدهٔ خودش می‌رود؛ برای "
+                "آزمودن یک URL تازه، کلید همان سرویس را در فرم وارد کنید")
     if parsed.scheme == "https":
-        if allowlist and host not in allowlist:
-            return (f"کلید API به این URL می‌رود؛ «{host}» در فهرست مجاز "
-                    "(api_url_allowlist) نیست")
-        return None
+        if host in allowlist:
+            return None
+        if _host_resolves_public(host):
+            return None
+        return (f"کلید API به این URL می‌رود؛ «{host}» در فهرست مجاز "
+                "(api_url_allowlist) نیست یا به نشانی خصوصی/داخلی resolve "
+                "می‌شود")
     if host in ("localhost", "127.0.0.1", "::1") or host in allowlist:
         return None
     return ("کلید API به این URL می‌رود؛ ارسال کلید فقط به https، "
@@ -544,6 +603,50 @@ def create_app():
     # is the browser-level half of the CSRF defence.
     app.config["SESSION_COOKIE_HTTPONLY"] = True
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+    # WEBCLI-02: on https -- direct, or X-Forwarded-Proto through a trusted
+    # proxy -- the session cookie must carry Secure and responses must carry
+    # HSTS, or a network observer reads/steals the session on the wire. On
+    # plain http (loopback dev) nothing changes: a Secure cookie would be
+    # dropped by the browser and HSTS on http is meaningless.
+    # Flask runs after_request handlers BEFORE save_session, so the session
+    # cookie does not exist yet there (the regression test caught exactly
+    # that); the Secure stamp therefore lives in the session interface
+    # itself, mutating only that one response object -- no shared state.
+    def _request_is_https():
+        if request.is_secure:
+            return True
+        # Fresh config per request, same contract as client_ip(): flipping
+        # trust_proxy applies without a restart.
+        if cfg().data.get("trust_proxy"):
+            return (request.headers.get("X-Forwarded-Proto", "")
+                    .split(",")[0].strip().lower() == "https")
+        return False
+
+    @app.after_request
+    def secure_transport(response):
+        if _request_is_https():
+            response.headers.setdefault(
+                "Strict-Transport-Security",
+                "max-age=31536000; includeSubDomains")
+        return response
+
+    _base_interface = app.session_interface
+
+    class _TransportAwareSession(_base_interface.__class__):
+        def save_session(self, app_, session_, response):
+            super().save_session(app_, session_, response)
+            if _request_is_https():
+                cookies = response.headers.getlist("Set-Cookie")
+                if cookies:
+                    del response.headers["Set-Cookie"]
+                    for cookie in cookies:
+                        if "secure" not in cookie.lower():
+                            cookie += "; Secure"
+                        response.headers.add("Set-Cookie", cookie)
+
+    app.session_interface = _TransportAwareSession()
+
     guard = LoginGuard()
     app.extensions["lazarus_login_guard"] = guard
     chat_limiter = TokenBucket(CHAT_RATE, CHAT_BURST)
@@ -954,13 +1057,15 @@ def create_app():
             return jsonify({"error": "URL و Key الزامی است", "models": []})
         # The key leaves the machine in this request's Authorization header,
         # to a URL the page chose -- check the destination before it goes.
-        error = _key_destination_error(cfg(), api_url)
+        error = _key_destination_error(cfg(), api_url, server_side=False,
+                                       pasted_key=True)
         if error:
             return jsonify({"error": error, "models": []})
         try:
             r = requests.get(api_url.rstrip("/") + "/models",
                              headers={"Authorization": f"Bearer {api_key}"},
-                             timeout=15)
+                             timeout=15,
+                             allow_redirects=False)
             if r.status_code == 200:
                 models = [m.get("id", "") for m in r.json().get("data", [])
                           if m.get("id")]
@@ -976,28 +1081,43 @@ def create_app():
             return jsonify({"error": "login"}), 401
         config = cfg()
         data = request.get_json(silent=True) or {}
-        api_url = data.get("api_url") or config.data["api"]["url"]
-        api_key = data.get("api_key") or config.data["api"]["key"]
+        client_url = data.get("api_url") or ""
+        pasted_key = data.get("api_key") or ""
+        api_url = client_url or config.data["api"]["url"]
+        api_key = pasted_key or config.data["api"]["key"]
         model = data.get("model") or config.data["api"]["model"]
         # A saved model is tested with its OWN key, resolved here by index.
         # The browser never holds one -- /api/models-list ships redacted -- so
         # a page that could only send what it has would test the active key
         # against the saved model's URL and answer a question nobody asked.
+        server_side = not client_url
         idx = data.get("model_index")
         if isinstance(idx, int):
             saved = _saved_model(config, idx)
             if saved is None:
                 return jsonify({"ok": False,
                                 "error": "مدل ذخیره‌شده پیدا نشد"})
-            api_url = saved.get("url") or api_url
+            if saved.get("url"):
+                api_url = saved["url"]
+                server_side = True
             api_key = saved.get("key") or api_key
             model = saved.get("name") or model
+        # A URL the page merely echoes back from config is not a
+        # client-chosen destination -- same origin as the entry the key
+        # already lives with -- so the active key may still be tested there.
+        if (not server_side and client_url
+                and config.data["api"].get("url")
+                and _origin(urlparse(client_url)) == _origin(
+                    urlparse(config.data["api"]["url"]))):
+            server_side = True
         if not api_url or not api_key:
             return jsonify({"ok": False, "error": "URL و Key الزامی است"})
-        # Same rule as fetch-models: whatever key this test would spend --
-        # the pasted one, or the active/saved one the fields fall back to --
-        # must not travel to a destination the config does not vouch for.
-        error = _key_destination_error(config, api_url)
+        # WEBCLI-01: whatever key this test would spend -- the pasted one, or
+        # the active/saved one the fields fall back to -- must never travel
+        # to a destination config did not choose, and a page-chosen URL is
+        # hardened against SSRF before any key leaves.
+        error = _key_destination_error(config, api_url, server_side=server_side,
+                                       pasted_key=bool(pasted_key))
         if error:
             return jsonify({"ok": False, "error": error})
         url = api_url.rstrip("/")
@@ -1011,7 +1131,8 @@ def create_app():
                 json={"model": model,
                       "messages": [{"role": "user", "content": "say ok"}],
                       "max_tokens": 10},
-                timeout=20)
+                timeout=20,
+                allow_redirects=False)
             if r.status_code != 200:
                 return jsonify({"ok": False, "error": f"HTTP {r.status_code}"})
             choices = r.json().get("choices", [])
