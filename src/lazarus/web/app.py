@@ -42,11 +42,6 @@ CONTENT_TYPES = {
 
 TEXT_EXT = {".css", ".js", ".html", ".json", ".txt", ".svg"}
 
-# How much of a running job's log the poll route ships. The job keeps 500
-# lines; sending all of them every two seconds would move a lot of text to
-# show a progress line.
-POLL_LOG_LINES = 12
-
 # How many finished-job ids the dedupe set remembers. One entry per job, a
 # few jobs per build, and a process that stays up for weeks -- without a bound
 # this set would grow forever for no purpose: the only question it answers is
@@ -346,11 +341,18 @@ def _friendly_error(exc) -> str:
     A bounded translation of a failure, for chat bubbles and JSON errors.
 
     Known classes get one short, honest sentence. Anything else gets a
-    generic line -- str(exc) of an unknown exception never reaches the page,
-    because exceptions have carried absolute paths, provider URLs and
-    fragments of the user's own prompt before. Tracebacks go to the server
-    log and, inside a job, to the job log -- and only there.
+    generic line -- raw failure text never reaches the page, because
+    exceptions have carried absolute paths, provider URLs and secrets
+    libraries quote before (WEBCLI-04: that now holds for the stored job
+    strings too, not just for exception objects). Tracebacks go to the
+    server log and, inside a job, to the in-memory job log -- and only
+    there; the poll adds the job id as the correlation handle into that
+    log instead of any of the text.
     """
+    if exc is None or isinstance(exc, str) and not exc:
+        # No failure at all: let the caller's `or` fallback speak
+        # (a stopped job produced no result -- that is not an error).
+        return ""
     if isinstance(exc, BaseException):
         from ..engine.lib import AIError
         if isinstance(exc, AIError):
@@ -378,12 +380,15 @@ def _friendly_error(exc) -> str:
         if isinstance(exc, OSError):
             return "خطای دیسک یا شبکه رخ داد؛ دوباره تلاش کنید."
         return "خطای غیرمنتظره‌ای رخ داد؛ جزئیات در لاگ سرور ثبت شد."
-    # A finished job already carries a plain string -- jobs.py keeps the
-    # traceback in the job log and hands the message on. Keep it whole but
-    # bounded: a message is a sentence, not a log dump. The one exception
-    # is the rate limit: the raw text is an English sentence with the
-    # provider's JSON in it, while what the user needs is the clock --
-    # wait, then say "ادامه" again.
+    # A finished job carries a plain string -- jobs.py stores raw str(exc)
+    # there so the classification below (the rate-limit clock) keeps working
+    # and the text matches what the protected server log holds. That string
+    # is exactly what must NOT reach the page: exceptions have carried
+    # absolute paths, provider URLs and secrets libraries quote before.
+    # WEBCLI-04: only the curated rate-limit sentence survives verbatim
+    # (it names no machine detail); everything else becomes the catalog
+    # line, and the correlation id the poll adds points at the log entry
+    # that carries the full frames.
     text = " ".join(str(exc).split())
     lowered = text.lower()
     if "http 429" in lowered or "rate limit" in lowered \
@@ -391,7 +396,23 @@ def _friendly_error(exc) -> str:
         return ("محدودیت نرخ سرویس هوش مصنوعی (HTTP 429): سهمیه یا تعداد "
                 "درخواست‌ها پر شده. چند دقیقه صبر کنید و دوباره «ادامه» "
                 "بگویید.")
-    return text if len(text) <= 200 else text[:197] + "..."
+    return "خطای غیرمنتظره‌ای رخ داد؛ جزئیات در لاگ سرور ثبت شد."
+
+
+def _job_failure_message(job) -> str:
+    """
+    The safe catalog sentence for a failed job, with the correlation handle.
+
+    WEBCLI-04: `job.error` is raw `str(exc)` and stays in memory -- it classifies
+    the failure (the 429 clock) and it matches what the protected server log
+    holds, but it never reaches the browser or the history. What leaves is the
+    catalog translation plus the job id: the screen shows the handle, the log
+    entry keyed by the same id carries the full traceback.
+    """
+    safe = _friendly_error(job.error) or "the job produced no result"
+    if job.error:
+        return f"{safe} (شناسهٔ کار: {job.id})"
+    return safe
 
 
 def _origin(parsed):
@@ -752,7 +773,10 @@ def create_app():
         for job in jobs.registry.finished():
             reply = (job.result or {}).get("response") if job.result else ""
             if not reply and job.error:
-                reply = f"❌ {job.error}"
+                # WEBCLI-04: the sweep used to write raw `job.error` here,
+                # persisting whatever the exception quoted into the
+                # transcript. Same catalog sentence the poll shows.
+                reply = f"❌ {_job_failure_message(job)}"
             _remember_once(job.id, reply)
 
     @app.context_processor
@@ -1009,7 +1033,12 @@ def create_app():
                             "error": "unknown job"}), 404
 
         snap = job.snapshot()
-        snap["log"] = snap["log"][-POLL_LOG_LINES:]
+        # WEBCLI-04: the log tail never ships. Nothing in the page reads it,
+        # and for a failed job those last lines are the traceback dump -- the
+        # one channel the raw frames had into the browser. The frames live in
+        # the protected server log keyed by the job id (jobs._run); the poll
+        # carries the id instead.
+        snap.pop("log", None)
         # Fast Mode block: the same mode/budget/site facts the history route
         # ships, so a running poll can move the budgeted stage bar and the
         # edit-mode state without a second request.
@@ -1040,9 +1069,13 @@ def create_app():
             # builder, which would erase the id the page is polling with.
             finished = {**snap, **job.result, "job": job.id}
         else:
+            # WEBCLI-04: the raw `error` field is gone; both the machine
+            # field and the bubble carry the catalog sentence plus the
+            # correlation id. job.error itself stays in memory only.
+            msg = _job_failure_message(job)
             finished = {**snap, "status": "error", "files": [],
-                        "error": job.error,
-                        "response": f"❌ {_friendly_error(job.error) or 'the job produced no result'}"}
+                        "error": msg if job.error else "",
+                        "response": f"❌ {msg}"}
         _remember_once(job.id, finished.get("response", ""))
         return jsonify(finished)
 
