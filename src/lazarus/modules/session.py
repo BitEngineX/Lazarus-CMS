@@ -29,6 +29,7 @@ also means the user cannot mutate the session while a thread is writing to it.
 from __future__ import annotations
 
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -121,6 +122,13 @@ def _contains_install(message: str) -> bool:
 # Separate from `intake._CANNED`: those are intake's lines about intake, and
 # these are about stages intake knows nothing about. Sharing one table would
 # mean editing the engine to reword a CMS message.
+
+# The dispatch gate (MRT-05): busy check -> project/pointer selection ->
+# job registration is one critical section per process. The web layer
+# serves requests on a thread pool; without it, two simultaneous "start"
+# messages could both pass the busy check and mutate the shared
+# .current pointer / session state before either job was registered.
+_DISPATCH_GATE = threading.Lock()
 
 _MESSAGES = {
     "Persian": {
@@ -376,6 +384,22 @@ class Session:
     # ═══════════════════════════════════════════════════════════════════
 
     def handle(self, message: str) -> dict:
+        """
+        One user turn. Returns exactly what `/api/chat` sends back.
+
+        The whole dispatch sits inside one process-wide gate (MRT-05): the
+        busy check, the project/pointer selection and the job registration
+        used to be three separate moments, so two simultaneous requests
+        could both see "nothing running", both mutate the pointer and the
+        session state, and only one of them would discover at the very end
+        that it cannot start -- with the other's project already selected.
+        The gate makes check-select-register one critical section. It is
+        cheap: every slow stage runs on its job thread, never under it.
+        """
+        with _DISPATCH_GATE:
+            return self._handle(message)
+
+    def _handle(self, message: str) -> dict:
         """
         One user turn. Returns exactly what `/api/chat` sends back.
 

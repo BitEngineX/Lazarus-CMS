@@ -446,3 +446,8 @@ opening از `program = projects.read_json(project.program_path, default={})` (�
 > نویسنده: عامل STATE · PR: agent/state/pb04-mode-authority
 
 شاخهٔ تصمیم در `_run_blueprint` (خطوط ~726-740) از `blueprint.get("quick")` به `blueprint_engine.blueprint_mode(blueprint) == "quick"` تغییر کرد — وجود کلید تاریخی دیگر فرود «quick کامل» را برای ران استانداردِ ناقص نمی‌خرد.
+## به‌روزرسانی STATE — MRT-05: گیت dispatch (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/mrt05-project-context
+
+`Session.handle()` کل dispatch را زیر `_DISPATCH_GATE` (قفل سطح پردازه) به `_handle()` منتقل می‌کند: چک busy → انتخاب project/pointer → ثبت job اکنون یک critical section است — دو درخواست هم‌زمان دیگر نمی‌توانند هر دو «فعال نیست» را ببینند و pointer/session را قبل از ثبت هر دو جهش دهند. گیت ارزان است: هر stage کند روی thread خودش اجرا می‌شود، نه زیر گیت. محدودیت مستند: `.current` همچنان singleton تک‌کاربره است — انتقال واقعی به user/request context نیازمند identity است (قلمرو WEBCLI-09، تیم SEC).
