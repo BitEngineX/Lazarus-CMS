@@ -112,3 +112,11 @@
 3. **تکمیل P2/P3:** schema hardening مشترک، isolation پروژه، process-tree lifecycle، deployment origin، capacity/packaging CI و hygiene مستندات را در milestoneهای جدا پیگیری کنید.
 
 > این ترتیب، جای E2E validation را نمی‌گیرد؛ پس از رفع هر خوشه باید آزمون پویای مناسب آن خوشه (provider sandbox، browser+TLS proxy، multi-worker و build/run generated app) به‌صورت جداگانه طراحی و اجرا شود.
+
+## یافته‌های پس از ممیزی (تیم بیرونی ۴ — گیت)
+
+> ردیف‌های زیر پس از سنتز اولیه و در جریان کار تیم گیت کشف و **با بازتولید** ثبت شده‌اند. قاعدهٔ رتبه‌بندی و شمارش همان جدول اصلی است؛ شمارهٔ ردیف از ۵۰ ادامه می‌یابد تا ثبت ممیزی اولیه دست‌نخورده بماند.
+
+| # | شدت | شناسه | شرح یافته | شاهد دقیق | اولین اقدام اصلاحی |
+|---|---|---|---|---|---|
+| 50 | **P1 / High** | TDC-07 | f-string در `quickbuild._page` یک backslash داخل بخش expression دارد (``{' dir=\"rtl\"' if ctx['rtl'] else ''}``)؛ پایتون <۳.۱۲ این را SyntaxError می‌گیرد و کل suite در مرحلهٔ collection می‌میرد — پای ۳.۱۰ CI دائماً قرمز است و هیچ PRی نمی‌تواند قرمزیِ خودش را از قرمزیِ پایه تشخیص دهد. | CI run 38923979878 (job `test (3.10)`) روی main @ b76f28e: `SyntaxError: f-string expression part cannot include a backslash` → `Interrupted: 1 error during collection`؛ منبع: `quickbuild.py:496`؛ relax پایتون ۳.۱۲ از PEP 701. | expression بیرون از f-string محاسبه شود (`dir_attr` قبل از return)؛ گیت رگرسیون اسکنر tokenize در `tests/test_syntax_compat.py` (۳.۱۲+) تا این کلاس خطا بازنگردد. |
