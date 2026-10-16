@@ -25,6 +25,7 @@ import re
 import time
 from pathlib import Path
 
+from ..core.atomic import atomic_write_text
 from ..engine import paths
 
 PROJECTS_DIRNAME = "projects"
@@ -194,12 +195,15 @@ def set_current(config, project: Project) -> None:
     A pointer file rather than a config key: `config.data` is written by the
     settings page from the request thread while a build thread is running, and
     a slug is not worth the read-modify-write race.
+
+    The pointer is written through a unique 0600 temp file + replace (MRT-05):
+    the fixed `.current.tmp` name let two concurrent requests replace each
+    other's temp file, and one of them died on a FileNotFoundError on its way
+    to a 500.
     """
     base = projects_dir(config)
     base.mkdir(parents=True, exist_ok=True)
-    tmp = base / (CURRENT_POINTER + ".tmp")
-    tmp.write_text(project.slug, "utf-8")
-    tmp.replace(base / CURRENT_POINTER)
+    atomic_write_text(base / CURRENT_POINTER, project.slug)
 
 
 def current(config) -> Project | None:
@@ -218,13 +222,11 @@ def write_json(path, data) -> None:
 
     Same discipline as `core.config.save` and the engine's own writers: a build
     that dies mid-write must not leave a half-written session or program behind,
-    because the next request would read it and fail to resume.
+    because the next request would read it and fail to resume. The temp is
+    unique per write (MRT-05): a fixed `.tmp` name made two concurrent savers
+    -- two chat requests in one WSGI worker -- collide on the same file.
     """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
-    tmp.replace(path)
+    atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def read_json(path, default=None):
