@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -431,19 +432,63 @@ def test_stop_kills_the_verified_server(tmp_path):
 
 def test_stop_escalates_to_sigkill_when_sigterm_is_ignored(tmp_path,
                                                             monkeypatch):
-    """A server that swallows SIGTERM still gets SIGKILL after the grace."""
-    monkeypatch.setattr(runtime, "_STOP_GRACE", 0.5)
+    """A server that swallows SIGTERM still gets SIGKILL after the grace.
+
+    TDC-03 hardening of the old probe. Two defects made the old version
+    flaky-in-meaning rather than proof:
+
+    1. Startup race: SIGTERM could arrive while the child was still in
+       interpreter startup, before ``signal.SIG_IGN`` was installed -- the
+       default disposition killed it, the SIGKILL branch never ran, and the
+       test still passed. The escalation it claims to prove was unproven.
+       Fix: a readiness file written by the child *after* the handler is
+       armed; the parent refuses to call ``stop()`` before it exists.
+    2. Outcome-not-evidence: ``wait() != 0`` is satisfied by any death.
+       Fix: the child now records the SIGTERM it receives (polite stage
+       proven, exactly once) and survives it; the only remaining sender is
+       ``_terminate_pid``'s second stage, so a final disposition of exactly
+       ``-9`` is the signature of SIGKILL.
+
+    Cleanup of the real child is preserved regardless of assertion outcome.
+    """
+    grace = 0.5
+    monkeypatch.setattr(runtime, "_STOP_GRACE", grace)
+    ready = tmp_path / "sigterm_handler_armed"
+    seen = tmp_path / "sigterm_delivered"
     stubborn = subprocess.Popen(
         [sys.executable, "-c",
-         "import signal, time; signal.signal(signal.SIGTERM, "
-         "signal.SIG_IGN); time.sleep(120)",
-         runtime.SERVE_FILE, "--port", "5155", "--serve-token", "tok"],
+         'import signal, sys, time\n'
+         'def on_term(signum, frame):\n'
+         '    with open(sys.argv[-1], "a", encoding="utf-8") as fh:\n'
+         '        fh.write("TERM %.6f\\n" % time.monotonic())\n'
+         'signal.signal(signal.SIGTERM, on_term)\n'
+         'with open(sys.argv[-2], "w", encoding="utf-8") as fh:\n'
+         '    fh.write("armed\\n")\n'
+         'deadline = time.monotonic() + 120\n'
+         'while time.monotonic() < deadline:\n'
+         '    time.sleep(0.1)\n',
+         runtime.SERVE_FILE, "--port", "5155", "--serve-token", "tok",
+         str(ready), str(seen)],
         stdin=subprocess.DEVNULL, start_new_session=True)
     try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if ready.exists():
+                break
+            assert stubborn.poll() is None, \
+                "stubborn child died before arming its SIGTERM handler"
+            time.sleep(0.02)
+        assert ready.exists(), "stubborn child never armed its SIGTERM handler"
+
         project = FakeProject(tmp_path)
         _write_pidfile(project.src, stubborn.pid, 5155, "tok")
         assert runtime.stop(project.src) is True
-        assert stubborn.wait(timeout=15) != 0   # killed, not polite
+        # SIGKILL's exact disposition: nothing else in this test kills.
+        assert stubborn.wait(timeout=15) == -9
+        # The polite stage ran first, and ran exactly once.
+        delivered = seen.read_text("utf-8").strip().splitlines()
+        assert len(delivered) == 1 and delivered[0].startswith("TERM ")
+        assert not (project.src / runtime.PIDFILE).exists()
     finally:
         if stubborn.poll() is None:
             stubborn.kill()
