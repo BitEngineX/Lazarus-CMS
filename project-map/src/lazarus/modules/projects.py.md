@@ -213,3 +213,7 @@ docstring (۱۴۴–۱۴۹) قرارداد را می‌بندد: `paths.artifact
 > نویسنده: عامل STATE · PR: agent/state/mrt05-project-context (پشته‌ای روی cp002-atomic-lock)
 
 `set_current()` و `write_json()` از `core.atomic.atomic_write_text` می‌گذرند: نام ثابت `.current.tmp`/`session.json.tmp` حذف شد — دو thread هم‌زمان دیگر در replace با FileNotFoundError به 500 نمی‌خورند (پروب ممیزی: ۲×۵۰ نوشتن بدون خطا). فایل نهایی 0600.
+
+## بسته‌شدن MRT-06 (PR #56)
+
+برخورد slug حل شد: `_name_key` (sha1 متن کامل نرمال‌شدهٔ نام، ۱۲ رقم) کلید بی‌اتلاف نام است و `create()` آن را در متاداده ثبت می‌کند (متادادهٔ موجود بازنویسی نمی‌شود — legacy فرم خودش را نگه می‌دارد). `get()` پیش از استفادهٔ مجدد از دایرکتوری موجود هویت را می‌سنجد؛ نام متفاوت → slug متمایز (پیشوند + digest) — پایداری «همان نام → همان پروژه» حفظ شد. `load()` به‌جای round-trip مقتصدِ `slug == slugify(slug)` (که هر slug پسونددار را رد می‌کرد) شکل را ساختاری می‌سنجد: `_SLUG_SHAPE` + نام‌های رزرو. پروب‌ها: `tests/test_mrt06_slug_collision.py` (۹ پروب شامل جداسازی فایل‌ها و reuse legacy).
