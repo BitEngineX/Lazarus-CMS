@@ -75,6 +75,13 @@ _OUTPUT_TAIL = 4000
 
 _running: dict[str, subprocess.Popen] = {}
 
+# Launchers that are up but have not answered /__alive yet. A booting process
+# is in neither `_running` nor the pidfile -- the health window is exactly
+# when it is invisible to stop(). It is registered here the moment it is
+# spawned and popped when the boot settles either way, so Stop pressed
+# mid-boot still reaches the process it names (audit MRT-02).
+_booting: dict[str, subprocess.Popen] = {}
+
 
 # ══════════════════════════════════════════════════════════════════════
 #  The launcher
@@ -546,29 +553,42 @@ def start(src: Path, *, job=None, host: str = "127.0.0.1",
         log.close()
         return Step("serve", False, str(exc))
 
+    # Registered before the first health poll: between spawn and the first
+    # successful /__alive answer, this handle is the only handle to the
+    # process anywhere (audit MRT-02).
+    _booting[str(src)] = process
+
     url = f"http://{host}:{port}/__alive"
     deadline = time.time() + BOOT_TIMEOUT
-    while time.time() < deadline:
-        if process.poll() is not None:
-            log.close()
-            output = _tail(log_path)
-            if job is not None:
-                job.log(f"  the server exited during boot:\n{output[-1200:]}")
-            return Step("serve", False, output)
-        if _answers(url):
-            _running[str(src)] = process
-            _record(src, process.pid, port, token)
-            site = f"http://localhost:{port}/"
-            if job is not None:
-                job.log(f"  the site is live on {site}")
-            return Step("serve", True, site)
-        time.sleep(BOOT_POLL)
+    try:
+        while time.time() < deadline:
+            if process.poll() is not None:
+                log.close()
+                output = _tail(log_path)
+                if job is not None:
+                    job.log(f"  the server exited during boot:\n{output[-1200:]}")
+                return Step("serve", False, output)
+            if _answers(url):
+                _running[str(src)] = process
+                _record(src, process.pid, port, token)
+                site = f"http://localhost:{port}/"
+                if job is not None:
+                    job.log(f"  the site is live on {site}")
+                return Step("serve", True, site)
+            time.sleep(BOOT_POLL)
 
-    stop(src)
-    log.close()
-    return Step("serve", False,
-                f"the server did not answer within {BOOT_TIMEOUT:.0f}s\n"
-                + _tail(log_path))
+        # The health window expired while the launcher was still alive. This
+        # process is in neither `_running` nor the pidfile, so stop(src)
+        # cannot see it -- trusting stop() here orphaned every boot that
+        # answered too late (audit MRT-02). The local Popen handle is the
+        # only proof the process exists; terminate it directly.
+        _terminate(process)
+        log.close()
+        return Step("serve", False,
+                    f"the server did not answer within {BOOT_TIMEOUT:.0f}s\n"
+                    + _tail(log_path))
+    finally:
+        _booting.pop(str(src), None)
 
 
 def stop(src: Path) -> bool:
@@ -582,6 +602,14 @@ def stop(src: Path) -> bool:
     still gets SIGKILL.
     """
     src = Path(src)
+    booting = _booting.pop(str(src), None)
+    if booting is not None and booting.poll() is None:
+        # Mid-boot: no pidfile, not in `_running` -- this handle is the only
+        # way to reach the process (audit MRT-02).
+        _terminate(booting)
+        _forget(src)
+        return True
+
     process = _running.pop(str(src), None)
     if process is not None and process.poll() is None:
         _terminate(process)
