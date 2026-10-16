@@ -255,3 +255,7 @@ docstring: «The program as a human reads it: one line per call, in order». گ�
 
 - **چه چیزی آن را import/فراخوانی می‌کند (Grep):** `src/lazarus/engine/compiler_runner.py` (CLI)، `src/lazarus/modules/session.py` (اجرای مرحلهٔ compile)، `src/lazarus/engine/blueprint_runner.py`/`engine/quickbuild` (مسیرهای demo/quick)، `src/lazarus/modules/toolchain.py`/`projects.py` (خواندن program.json — نه import مستقیم)، `tests/test_compiler.py`، `tests/test_fastmode_fc.py` (مرتبط با depth quick)، `tests/test_session*`. مصرف‌کنندهٔ خروجی: `modules/executor.py` (اجرای instruction به instruction) و `engine/assembler.py` (prompt per instruction، مصرف `symbols` و `forward_declared`).
 - **این فایل چه چیزی را فراخوانی می‌کند:** `isa` (OPCODES/SECTIONS/CHECKS/PRELOADED/SPLIT_THRESHOLD/validate_program)، `paths` (template/artifact)، `profiles` (get/DEFAULT و API گستردهٔ پروفایل)، `blueprint_engine.load_blueprint/validate`، `lib.atomic_write`؛ و در نهایت فایل‌ها: `engine/json/program_blank.json`.
+
+## بسته‌شدن CMP-UI-001 (PR #54)
+
+هر دو لیست `frozen` (نواحی component/page و admin) به `["const:tokens", "const:ui_contract", "const:ui_primitives"]` گسترش یافتند — هر draft ساختن screen اکنون وابستگی به منیفست پکیج primitiveها را همان‌جا اعلام می‌کند که توکن‌ها و قرارداد را اعلام می‌کرد. `EMIT_UI_CONTRACT` نویسندهٔ `const:ui_primitives` است (پروفایل، `writes_const`).

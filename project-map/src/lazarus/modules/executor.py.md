@@ -392,3 +392,7 @@
 - `engine.editor.Editor`: `create/overwrite/extend/exists/read/read_or_none/files`؛ `EditorError` شکار در `run:522`.
 - `modules.projects`: `read_json`/`write_json`.
 - قرارداد duck-typed `jobs.Job`: `log`/`step`/`plan`/`at`/`stopping` — بدون import.
+
+## بسته‌شدن CMP-UI-001 (PR #54)
+
+دو مکانیزم تازه: (۱) `_materialize_ui_package` پیش از حلقهٔ دستورها در `run()` پکیج ۳۰فایلی primitiveها را می‌نویسد — idempotent و resume-safe (فایل موجود بازنویسی نمی‌شود؛ پروفایل بدون پکیج no-op)؛ (۲) گیت `_ui_import_gate` در `_checkpoint` — دوقلای jsx گیت import پایتون با همان حسابداری attempts؛ regex `_UI_IMPORT`/`_UI_BARREL` و helper ماژولی `_missing_ui_imports` هر import از پکیج frozen را به فایل واقعی روی دیسک resolve می‌کنند و سوراخ primitive کل سکشن را FAILED می‌کند. شمارش فایل‌های اجرای کامل در `test_executor` از ۶۱ به ۹۱ رفت (۳۰ فایل موتوری).

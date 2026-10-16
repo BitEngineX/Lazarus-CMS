@@ -243,3 +243,7 @@ Docstring (۱۵–۱۹) قانون بنیادی را از معماری load/stor
 - پوشش غیرمستقیم: `reference_rom` (قالب مرجع) از طریق `ce.compile_blueprint(reference_rom.blueprint())` در fixture هر دو تست بالا؛ `tests/test_engine_selftest.py`/selftest داخلی `test_runner.py:691-906`.
 
 **این فایل چه چیزهایی را مصرف می‌کند:** هیچ — بدون import درون‌پکیجی، بدون IO؛ «consumes» آن فقط رشته‌های JSON دستور/برنامه‌ای است که کامپایلر می‌سازد (contract: ۱۲ فیلد `REQUIRED_FIELDS`).
+
+## بسته‌شدن CMP-UI-001 (PR #54)
+
+`CONST_OWNER` صاحب سوم گرفت: `const:ui_primitives` → `EMIT_UI_CONTRACT` (تک‌نویسنده در سطح ISA). دو ثابت تازه `UI_PACKAGE_PREFIX = "frontend/src/ui/"` و `UI_CONTRACT_WRITER_OP`؛ در `check_protection` هر نوشتن fs داخل پیشوند (جز همان op) تخلف است — «primitives engine-authoredاند و هیچ instruction حق بازنویسی‌شان را ندارد». هم‌راستایی با پروفایل با پروب `tests/test_cmp_ui_001.py` قفل شده است.
