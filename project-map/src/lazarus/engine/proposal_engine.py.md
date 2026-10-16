@@ -420,3 +420,11 @@
 - `lib.contains` / `lib.PLACEHOLDERS` — گیت‌ها و پاک‌سازی out_of_scope (۲۵۴، ۲۷۸، ۲۸۴، ۲۹۰، ۴۴۸، ۱۳۰۰).
 - `.intake.detect_language` — فقط در مسیر fallback quick (۱۱۰۶).
 - مصرف‌کنندهٔ فیزیکی خروجی: `proposal.json` و `proposal.md` در workspace پروژه (`paths.workspace()`).
+
+---
+
+## به‌روزرسانی STATE — PB-10: polling لغو در quick() (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb10-quick-stop
+
+`quick()` اکنون `should_stop` را در هر مرزی که هزینه یا mutation دارد poll می‌کند: **پیش از charge** (stop از پیش ثبت‌شده → هیچ کال، هیچ ذخیره، بازگشت با `quick_stopped: True`)، **پس از بازگشت کال** (بدون schema-retry، بدون گیت‌ها، بدون persist)، و **پیش از persist** (آخرین گیت قبل از نوشتن دیسک). قرارداد: ران متوقف‌شده هیچ چیز روی دیسک نمی‌نویسد و نشان `quick_stopped` را برمی‌گرداند؛ stop پس از persist نشان ندارد و سند کامل روی دیسک همان فرود عادی صادق است. مصرف‌کننده: session.py (شاخهٔ quick عمق) نشان را می‌بیند و به IDLE + پیام retry می‌نشیند. (سیم‌کشی رزرو اتمی بودجه در PR جداگانهٔ کارت ۰ می‌آید و با این تغییر تداخل متنی جزئی دارد.)
