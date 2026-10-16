@@ -1388,7 +1388,7 @@ def apply_quick_map(data: dict, quick_map: dict) -> list[str]:
                           or brief.get("project_name"), 120) or "Quick Project"
 
     actors = _quick_actors(quick_map, reasons)
-    capabilities = _quick_capabilities(quick_map, reasons)
+    capabilities = _quick_capabilities(quick_map, reasons, actors)
     entities = _quick_entities(quick_map, reasons)
     pages = _quick_pages(quick_map, reasons)
 
@@ -1563,8 +1563,12 @@ def _quick_actors(quick_map: dict, reasons: list[str]) -> list[dict]:
     return actors
 
 
-def _quick_capabilities(quick_map: dict, reasons: list[str]) -> list[dict]:
-    actor = "user"
+def _quick_capabilities(quick_map: dict, reasons: list[str],
+                        actors: list[dict] | None = None) -> list[dict]:
+    # PB-08: bind to an actor the map actually produced -- the hardcoded
+    # "user" built use cases against an actor nobody defined when the map
+    # named a different primary (the audit's "writer" repro).
+    actor = (actors[0]["id"] if actors else "") or "user"
     capabilities = []
     for index, statement in enumerate(
             _as_list(quick_map.get("capabilities"))[:QUICK_MAX_CAPABILITIES], 1):

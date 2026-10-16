@@ -384,6 +384,27 @@ def _check_api_and_flows(data: dict, issues: list) -> None:
                            f'use case {use_case.get("id")} step {step.get("step")} '
                            f'calls "{target}", which does not exist')
 
+    # PB-08: an `actor` reference must resolve to an actor the design
+    # actually defines. The audit's repro: the quick expansion bound every
+    # use case to the literal "user" while the map's only actor was
+    # "writer" -- and no gate noticed. An empty actor is a completeness
+    # gap, not a dangling reference, so it is not this check's business.
+    actor_ids = {a.get("id") for a in (data.get("design_context") or {})
+                 .get("actors") or [] if isinstance(a, dict)}
+
+    def _check_actor(unit: str, value) -> None:
+        if value and value not in actor_ids:
+            _issue(issues, unit, "unknown_actor",
+                   f'{unit} names actor "{value}", which is not defined '
+                   "in design_context.actors")
+
+    for screen in ((data.get("ui") or {}).get("screens") or []):
+        if isinstance(screen, dict):
+            _check_actor(f'screen:{screen.get("id")}', screen.get("actor"))
+    for use_case in data.get("use_cases") or []:
+        _check_actor(f'usecase:{use_case.get("id")}',
+                     use_case.get("actor"))
+
     # PB-07: a screen's calls must resolve to endpoints that exist. The
     # audit's repro: "POST /api/ghost" validated with zero issues -- the
     # "METHOD /path" strings the UI stage produces were never parsed.

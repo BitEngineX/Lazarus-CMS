@@ -23,7 +23,7 @@ def _blueprint_with_screens(screens: list[dict]) -> dict:
 
 
 def _screen(screen_id: str, calls: list[str]) -> dict:
-    return {"id": screen_id, "name": screen_id, "route": "/", "actor": "user",
+    return {"id": screen_id, "name": screen_id, "route": "/", "actor": "visitor",
             "purpose": "probe", "components": [], "calls": calls}
 
 
