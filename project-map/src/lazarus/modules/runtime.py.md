@@ -204,6 +204,6 @@
 
 **این فایل چه چیزهایی را مصرف می‌کند:** `LAUNCHER_FILE = "serve.py"` از `engine/profiles/flask_react_sqlite.py:85` با re-export هاردکد در `profiles/__init__.py:24` (همان هشدار استکِ دوم که در مستند profiles آمده)؛ `projects.write_json` (projects.py:215) و `projects.read_json` (projects.py:230)؛ `toolchain.Step` (toolchain.py:85-88)، `run_command` (۱۰۷) و `venv_python` (۱۴۰). خروجی عملیاتی‌اش (pidfile `.lazarus-serve.json` و log `.lazarus-serve.log`) داخل ریشهٔ پروژهٔ تولیدشده نوشته می‌شود و `serve.py` تولیدی آن است که در quick هم به‌عنوان لانچر همان origin صفحات `quickbuild` عمل می‌کند.
 
-## wiring MRT-03 (برش ۲ — PR #52، منتظر ریویو RUN)
+## wiring MRT-03 (برش ۲ — PR #52، ریویو RUN کامل شد)
 
-سه call site طبق نیاز شبکه کلاس‌بندی شدند: pip install pytest ← `INSTALL_POLICY`، pytest ← پیش‌فرض `BUILD_POLICY`، و launcher سایت تولیدشده ← `SERVE_POLICY` (env scrub + rlimits، بدون netns تا smoke check پدر به loopback برسد).
+چهار call site طبق نیاز شبکه کلاس‌بندی شدند: pip install pytest ← `INSTALL_POLICY`، pytest ← پیش‌فرض `BUILD_POLICY`، و launcher سایت تولیدشده ← `SERVE_POLICY` (env scrub + rlimits، بدون netns تا smoke check پدر به loopback برسد). در ریویو RUN (عامل A به‌جای RUN طبق دستور کارفرما) یک seam پنجم کشف و در همان PR amend شد: `import_check` (خط ۳۹۷) کد تولیدشده را با env والد اجرا می‌کرد — اکنون `child_env(BUILD_POLICY)` + `preexec_for(BUILD_POLICY)` می‌گیرد؛ پروب هفتمِ `tests/test_mrt03_wiring.py` این نشت را قفل می‌کند. دو seam باقی‌مانده از عمد بدون sandbox‌اند: `_argv_of` فقط `ps` میزبان را می‌خواند و `spawn` خودِ sandbox است.
