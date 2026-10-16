@@ -179,3 +179,7 @@ docstring (خط ۱–۳۲) فلسفه را صریح می‌گوید: خروجی 
 ## wiring MRT-03 (برش ۲ — PR #52، منتظر ریویو RUN)
 
 `run_command` پارامتر `policy` گرفت (پیش‌فرض `BUILD_POLICY`) و هر فرزند را با `env=sandbox.child_env(policy)` و `preexec_fn=sandbox.preexec_for(policy)` اجرا می‌کند؛ call-siteهای install (pip backend، npm install) صریحاً `INSTALL_POLICY` می‌دهند.
+
+## بسته‌شدن MRT-04 (PR #55)
+
+`run_command` از `subprocess.run` به `Popen` با `start_new_session=True` (POSIX setsid) رفت — PID فرزند همان PGID است؛ در timeout کل گروه سیگنال می‌گیرد: SIGTERM، پنجرهٔ فیض `_KILL_GRACE_SECONDS = 5`، سپس SIGKILL (`_kill_group`؛ fallback تک‌پردازه‌ای non-POSIX مستند). کلاس باگ: نوه‌های npm lifecycle/pip hook/pytest-server بعد از timeout یتیم می‌ماندند و build dir/venv/پورت را نگه می‌داشتند. رگرسیون `tests/test_mrt04_process_tree.py` PID نوه را رصد می‌کند (شامل فرزندِ سیگTERM-گریز).

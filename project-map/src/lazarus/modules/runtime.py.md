@@ -207,3 +207,7 @@
 ## wiring MRT-03 (برش ۲ — PR #52، ریویو RUN کامل شد)
 
 چهار call site طبق نیاز شبکه کلاس‌بندی شدند: pip install pytest ← `INSTALL_POLICY`، pytest ← پیش‌فرض `BUILD_POLICY`، و launcher سایت تولیدشده ← `SERVE_POLICY` (env scrub + rlimits، بدون netns تا smoke check پدر به loopback برسد). در ریویو RUN (عامل A به‌جای RUN طبق دستور کارفرما) یک seam پنجم کشف و در همان PR amend شد: `import_check` (خط ۳۹۷) کد تولیدشده را با env والد اجرا می‌کرد — اکنون `child_env(BUILD_POLICY)` + `preexec_for(BUILD_POLICY)` می‌گیرد؛ پروب هفتمِ `tests/test_mrt03_wiring.py` این نشت را قفل می‌کند. دو seam باقی‌مانده از عمد بدون sandbox‌اند: `_argv_of` فقط `ps` میزبان را می‌خواند و `spawn` خودِ sandbox است.
+
+## بسته‌شدن MRT-04 (PR #55)
+
+`import_check` دیگر `subprocess.run` خام ندارد — از گلوگاه `run_command` عبور می‌کند: سقف ۱۲۰ثانیه‌اش اکنون کل درخت پردازه را می‌بندد و BUILD_POLICY sandbox دوران wiring را نیز در یک نقطه نگه می‌دارد. (بعد از این PR تنها `subprocess.run` باقی‌مانده در runtime، `_argv_of` است که فقط `ps` میزبان را می‌خواند.)
