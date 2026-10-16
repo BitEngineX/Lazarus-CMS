@@ -863,7 +863,10 @@ def _component_names(screen: dict) -> list[str]:
 def _select_frontend(bp: dict, profile, notes: Notes) -> list[dict]:
     drafts: list[dict] = []
     by_id = _by_id(bp)
-    frozen = ["const:tokens", "const:ui_contract"]
+    # const:ui_primitives is the manifest of the engine-authored primitives
+    # package (CMP-UI-001): every screen imports from it, so every screen
+    # declares the dependency the way it declares tokens and contract.
+    frozen = ["const:tokens", "const:ui_contract", "const:ui_primitives"]
 
     grouped: dict[str, list[dict]] = {}
     for endpoint in _endpoints(bp):
@@ -1022,7 +1025,10 @@ def _select_admin(bp: dict, profile, notes: Notes) -> list[dict]:
     """
     drafts: list[dict] = []
     by_id = _by_id(bp)
-    frozen = ["const:tokens", "const:ui_contract"]
+    # const:ui_primitives is the manifest of the engine-authored primitives
+    # package (CMP-UI-001): every screen imports from it, so every screen
+    # declares the dependency the way it declares tokens and contract.
+    frozen = ["const:tokens", "const:ui_contract", "const:ui_primitives"]
 
     entities = [c for c in sorted(_classes(bp), key=_class_id)
                 if _stereotype(c) == "entity" and _table_for(bp, _class_id(c))]

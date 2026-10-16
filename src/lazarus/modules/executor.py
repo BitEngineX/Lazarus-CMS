@@ -485,6 +485,10 @@ class Executor:
         # `_reload_artifacts` only reads statuses off the same list, so one
         # fetch serves both the emptiness gate and the loop below.
         self._reload_artifacts()
+        # CMP-UI-001: the frozen primitives package is engine-authored
+        # bootstrap output. It exists BEFORE the first model call, so the
+        # first page that imports Button finds the real file on disk.
+        self._materialize_ui_package()
         total = len(instructions)
         remaining = [i for i in instructions if i.get("status") != DONE]
         if self.job is not None:
@@ -758,6 +762,11 @@ class Executor:
                              "not have: " + ", ".join(combine))
                 self._log(f"  ! {path}: {i['note']}")
 
+        # The ui gate (CMP-UI-001): same accounting, the .jsx twin. Every
+        # import from the frozen primitives package must resolve against
+        # the engine-authored files on disk.
+        self._ui_import_gate(section_work)
+
         broken = [i["label"] for i in section_work
                   if i.get("status") == FAILED and i.get("attempts", 0) < MAX_ATTEMPTS]
         permanently_broken = [i["label"] for i in section_work
@@ -784,6 +793,57 @@ class Executor:
                     f"{len(broken)} of its files: {', '.join(broken)}")
         self._log(f"  | {section} complete")
         return ""
+
+    # ===== the ui package gate and bootstrap (CMP-UI-001) =====
+
+    def _ui_import_gate(self, section_work: list[dict]) -> None:
+        """
+        The .jsx twin of the import-graph gate: every import from the
+        frozen ui package must resolve against the engine-authored files
+        on disk. A miss flips the writing instruction to FAILED with the
+        same attempt accounting as the Python gate.
+        """
+        for i in section_work:
+            path = _target_of(i)
+            if not path or not path.endswith(".jsx"):
+                continue
+            content = self.editor.read_or_none(path)
+            if content is None:
+                continue
+            missing = _missing_ui_imports(path, content, self.editor)
+            if not missing:
+                continue
+            was_done = i.get("status") == DONE
+            was_gate_failed = (i.get("status") == FAILED and
+                               i.get("note", "").startswith(
+                                   "imports ui primitives"))
+            if was_done or was_gate_failed:
+                i["attempts"] = i.get("attempts", 0) + 1
+            i["status"] = FAILED
+            i["note"] = ("imports ui primitives this package does not "
+                         "ship: " + ", ".join(missing))
+            self._log(f"  ! {path}: {i['note']}")
+
+    def _materialize_ui_package(self) -> int:
+        """
+        Write the engine-authored primitives package before any instruction
+        runs (CMP-UI-001). Idempotent and resume-safe: an existing file is
+        never rewritten, so a resumed build pays nothing and a finished tree
+        is left exactly as it was. Profiles without a ui package are a no-op.
+        """
+        producer = getattr(self.profile, "ui_primitive_sources", None)
+        if producer is None:
+            return 0
+        written = 0
+        for path, content in producer().items():
+            if self.editor.exists(path):
+                continue
+            self.editor.create(path, content)
+            written += 1
+        if written:
+            self._log(f"  ui package: {written} engine-authored file(s) "
+                      f"written before the first instruction")
+        return written
 
     # ===== the todo ledger =====
 
@@ -841,6 +901,42 @@ def _target_of(instruction: dict) -> str:
     """The one file an instruction writes, or "" for the ones that write none."""
     return next((w[3:] for w in instruction.get("writes") or []
                  if w.startswith("fs:")), "")
+
+
+# CMP-UI-001: an ES import whose specifier ends in a `ui/<Name>` segment --
+# `from '../ui/Button'`, `from '../../ui/Modal'`, `from 'src/ui/Card'`. The
+# ui package is engine-authored, so every one of these resolves or nothing
+# does; the checkpoint refuses to build a section on a primitive hole.
+_UI_IMPORT = re.compile(
+    r"from\s+['\"](?:[\w./-]*/)?ui/([A-Za-z][\w-]*)['\"]", re.MULTILINE)
+# The barrel: `from '../ui'` or `from '../ui/index.js'`.
+_UI_BARREL = re.compile(
+    r"from\s+['\"][\w./-]*/ui(?:\.js)?['\"]", re.MULTILINE)
+
+
+def _missing_ui_imports(relative: str, content: str, editor) -> list[str]:
+    """
+    ui-package primitives a .jsx imports that the package does not ship.
+
+    The sibling of the Python ghost-module gate, for the exact bug class
+    CMP-UI-001 shipped with: the contract promised frontend/src/ui and
+    nothing was there. Costs nothing, and finding it at the frontend
+    checkpoint beats finding it at `npm run build`.
+    """
+    del relative  # the package lives at one fixed root; the caller's depth
+    #              only shows up in the specifier, which the regex eats.
+    missing: list[str] = []
+    seen: set[str] = set()
+    for name in _UI_IMPORT.findall(content):
+        if name in seen:
+            continue
+        seen.add(name)
+        if not editor.exists(f"frontend/src/ui/{name}.jsx"):
+            missing.append(f"ui/{name}")
+    if _UI_BARREL.search(content) and not editor.exists(
+            "frontend/src/ui/index.js"):
+        missing.append("ui/index.js")
+    return missing
 
 
 _RELATIVE_IMPORT = re.compile(
