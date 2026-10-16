@@ -96,7 +96,7 @@ import داخل تابع وجود ندارد. وابستگی رو به بیرو�
 
 #### `_first_run_data(self)` (خطوط ۸۴–۱۱۰)
 - خروجی: dict پیکربندی اولین اجرا.
-- گام‌ها: تولید username (خط ۸۵) و password (۸۶)؛ ساخت dict با: `username`، `password_hash` (هش‌شده)، `secret_key=secrets.token_hex(32)`، `domain=""`، `api={"url":"","key":"","model":"mimo-v2.5-free"}` (خط ۹۲)، `models=[]`، `trust_proxy=False`، `build_depth="quick"` (خط ۹۹ — با کامنت ردیف ۹۵–۹۸: quick مود پیش‌فرض است و standard «آپگرید آگاهانه از تنظیمات»، نه سورپرایز ۲–۶ ساعته)، `fast_mode=copy.deepcopy(FAST_MODE_DEFAULTS)` (خط ۱۰۴ — با کامنت ۱۰۰–۱۰۳: deepcopy نه `dict()`، وگرنه dict تودرتوی بودجه بین همهٔ instanceها و گلوبال مشترک می‌شد)، `is_first_run=True`.
+- گام‌ها: تولید username (خط ۸۵) و password (۸۶)؛ ساخت dict با: `username`، `password_hash` (هش‌شده)، `secret_key=secrets.token_hex(32)`، `domain=""`، `api={"url":"","key":"","model":"mimo-v2.5-free"}` (خط ۹۲)، `models=[]`، `trust_proxy=False` + کلید تازهٔ WEBCLI-03 (PR #47): `trusted_proxies` (پیش‌فرض `['127.0.0.1', '::1']` — IP/CIDR؛ تنها peerهایی که مجازند برای client از XFF سخن بگویند)، `build_depth="quick"` (خط ۹۹ — با کامنت ردیف ۹۵–۹۸: quick مود پیش‌فرض است و standard «آپگرید آگاهانه از تنظیمات»، نه سورپرایز ۲–۶ ساعته)، `fast_mode=copy.deepcopy(FAST_MODE_DEFAULTS)` (خط ۱۰۴ — با کامنت ۱۰۰–۱۰۳: deepcopy نه `dict()`، وگرنه dict تودرتوی بودجه بین همهٔ instanceها و گلوبال مشترک می‌شد)، `is_first_run=True`.
 - عوارض جانبی: `self.generated_password = password` (خط ۱۰۹) — plaintext فقط در RAM.
 
 #### `_migrate(self)` (خطوط ۱۱۲–۱۶۵) — docstring: `Upgrade older configs (plaintext password, missing secret key).`

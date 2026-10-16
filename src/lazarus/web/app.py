@@ -122,6 +122,13 @@ class _RecentSet:
 LOGIN_MAX_ATTEMPTS = 8
 LOGIN_WINDOW = 300  # seconds
 
+# WEBCLI-03: the identity-independent backstop. XFF spoofing used to mint
+# fresh throttle identities for free; the trusted-proxy allowlist closes
+# that, and this ceiling closes the version of the attack where the
+# attacker farms REAL peers. 32 failures in the window is four full
+# per-identity caps -- no legitimate single-admin login flow approaches it.
+GLOBAL_LOGIN_MAX = 32
+
 # /api/chat is the one route that spends money, so it gets its own limiter:
 # a token bucket of 10 requests per minute per client. Generous for a human
 # at a keyboard, a ceiling for a script.
@@ -670,6 +677,13 @@ def create_app():
 
     guard = LoginGuard()
     app.extensions["lazarus_login_guard"] = guard
+    # WEBCLI-03: the identity-independent failed-login ceiling. Same window
+    # and persistence as the per-identity guard, four times the capacity:
+    # it answers the attacker who farms real peers once the header spoof
+    # is closed.
+    global_guard = LoginGuard(max_attempts=GLOBAL_LOGIN_MAX,
+                              path=Path.home() / ".lazarus" / "guard-global.json")
+    app.extensions["lazarus_global_login_guard"] = global_guard
     chat_limiter = TokenBucket(CHAT_RATE, CHAT_BURST)
     app.extensions["lazarus_chat_limiter"] = chat_limiter
 
@@ -738,15 +752,44 @@ def create_app():
         return Config()
 
     def client_ip():
-        """The address to throttle, honouring X-Forwarded-For only when the
-        operator has opted in -- blindly trusting it lets a client choose its
-        own identity, which would defeat both guards."""
+        """The address to throttle: the socket peer, unless a trusted proxy
+        vouches for the header.
+
+        WEBCLI-03: `trust_proxy` used to mean "believe the first XFF entry
+        from any connection" -- a direct attacker rotated identities per
+        request and walked past every guard. Now the header is only read
+        when the peer itself is a configured trusted proxy
+        (`trusted_proxies`, loopback by default), and within the header the
+        RIGHTMOST entry wins: the value the trusted proxy itself appended,
+        which a client-supplied spoof cannot displace even when the proxy
+        appends instead of overwrites.
+        """
         config = cfg()
-        if config.data.get("trust_proxy"):
+        peer = request.remote_addr or "unknown"
+        if config.data.get("trust_proxy") and _is_trusted_proxy(peer, config):
             xff = request.headers.get("X-Forwarded-For", "")
             if xff:
-                return xff.split(",")[0].strip()
-        return request.remote_addr or "unknown"
+                return xff.split(",")[-1].strip()
+        return peer
+
+    def _is_trusted_proxy(peer, config):
+        """WEBCLI-03: is this socket peer allowed to speak for a client?
+
+        Entries are IPs or CIDRs (`trusted_proxies` in the config, loopback
+        by default). An unparseable peer or entry fails closed.
+        """
+        allowed = config.data.get("trusted_proxies") or ["127.0.0.1", "::1"]
+        try:
+            peer_ip = ipaddress.ip_address(peer)
+        except ValueError:
+            return False
+        for entry in allowed:
+            try:
+                if peer_ip in ipaddress.ip_network(entry, strict=False):
+                    return True
+            except ValueError:
+                continue
+        return False
 
     def require_login():
         # WEBCLI-05: the epoch check is depth behind `revoke_stale_sessions`
@@ -949,7 +992,10 @@ def create_app():
 
         if request.method == "POST":
             ip = client_ip()
-            if guard.is_limited(ip):
+            # WEBCLI-03: the per-identity cap and the global ceiling both
+            # answer 429 here -- farming fresh identities stops at the
+            # global counter even when every per-identity one is empty.
+            if guard.is_limited(ip) or global_guard.is_limited("__global__"):
                 return render_template(
                     "login.html",
                     error="تلاش زیاد. ۵ دقیقه دیگر امتحان کنید."), 429
@@ -962,6 +1008,7 @@ def create_app():
                 session[SESSION_EPOCH] = config.credential_epoch()
                 return redirect(url_for("admin"))
             guard.record(ip)
+            global_guard.record("__global__")
             return render_template("login.html", error="نام کاربری یا پسورد اشتباه است")
         return render_template("login.html", error=None)
 

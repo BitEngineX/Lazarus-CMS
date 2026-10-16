@@ -422,3 +422,7 @@ bucket توکن حداقلی درون-حافظه، کلیدخورده با هو�
 ## ۹) بسته‌شدن WEBCLI-05 (PR #46)
 
 تغییر password/username دیگر فقط hash را عوض نمی‌کند: `_rotate_credentials(config)` سه لایه را اجرا می‌کند — rotate `secret_key` (امضای همهٔ کوکی‌های قدیمی می‌شکند)، bump credential epoch (شمارندهٔ سمت‌سرور پایدار در config؛ `revoke_stale_sessions` قبل از `csrf_protect` نشستِ مهرشده با epoch کهنه را clear می‌کند)، و re-mint نشست درخواست‌کننده با CSRF تازه که پاسخ برمی‌گرداند و `settings.html` آن را در meta می‌پذیرد. login/setup epoch را مهر می‌کنند. رگرسیون: `tests/test_webcli05_credential_revocation.py` (۵ پروب).
+
+## ۱۰) بسته‌شدن WEBCLI-03 (PR #47)
+
+هویت throttling دیگر قابل جعل نیست: (۱) `client_ip` XFF را فقط از peerِ عضو `trusted_proxies` می‌خواند و داخل هدر rightmost را برمی‌دارد؛ (۲) `GLOBAL_LOGIN_MAX = 32` با `LoginGuard` دوم (`guard-global.json`) سقف global شکست‌های login است — بعد از آن حتی peer واقعی تازه 429 می‌گیرد؛ (۳) chat bucket همان `client_ip` را به ارث می‌برد. رگرسیون: `tests/test_webcli03_proxy_identity.py` (۵ پروب).

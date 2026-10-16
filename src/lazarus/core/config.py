@@ -116,6 +116,12 @@ class Config:
             "api": {"url": "", "key": "", "model": "mimo-v2.5-free"},
             "models": [],
             "trust_proxy": False,
+            # WEBCLI-03: the peers allowed to speak for a client through
+            # X-Forwarded-For while `trust_proxy` is on. Loopback by default
+            # -- a reverse proxy on the same host. IPs or CIDRs; any peer
+            # outside this list is throttled by its own socket address no
+            # matter what its header claims.
+            "trusted_proxies": ["127.0.0.1", "::1"],
             # "quick" is the default depth: a build that answers in minutes and
             # can be repeated is what keeps a user in the loop at all. "standard"
             # (React frontend, npm, the full profile) is the deliberate upgrade,
