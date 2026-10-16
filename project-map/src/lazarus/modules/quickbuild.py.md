@@ -7,8 +7,8 @@
 | ویژگی | مقدار |
 |---|---|
 | مسیر نسبی | `src/lazarus/modules/quickbuild.py` |
-| تعداد خطوط واقعی | ۵۳۹ خط (`wc -l`) |
-| حجم | ۲۴٬۴۳۴ بایت (`stat -c %s`) |
+| تعداد خطوط واقعی | ۵۴۴ خط (`wc -l`)؛ پس از فیکس TDC-07 (تیم گیت، 2026-10-16): ۵ خط توضیح/محاسبهٔ `dir_attr` پیش از f-string اضافه شد |
+| حجم | ۲۴٬۷۶۷ بایت (`stat -c %s`)؛ پیش از فیکس TDC-07: ۲۴٬۴۳۴ بایت |
 | نوع فایل | Python ماژول (فقط توابع سطح ماژول؛ بدون کلاس) |
 | جایگاه در پکیج | `lazarus.modules.quickbuild` — یکی از ماژول‌های عملیاتی لایهٔ `modules/` کنار `toolchain`، `runtime`، `repair`، `budget`، `live_edit` |
 | نقش یک‌خطی | رندر سرورسایدِ سایت quick: ده قالب HTML ثابتِ قاعده‌محورِ بدون هیچ فراخوانی مدل، که خروجی‌شان را دقیقاً در `frontend/dist/` می‌نویسد تا `publish()` و مانتِ `serve.py` بدون تغییر کار کنند |
@@ -35,7 +35,7 @@
 | نام | نوع | مقدار/پیش‌فرض | نقش و اثر |
 |---|---|---|---|
 | `MAX_PAGES` | `int` | `12` (خط ۳۸) | سقف صفحات سایت رندرشده؛ آینهٔ سقف ۱۲ واحدی quick blueprint (spec §2 row 3) تا «لیست فراریِ screen» سایت فراری نسازد. در `page_plan` (خط ۲۴۷) حلقهٔ صفحه‌سازی را می‌شکند |
-| `DIST_DIR` | `str` | `"frontend/dist"` (خط ۴۳) | مقصد نسبی صفحات داخل درخت پروژه؛ عیناً همان دایرکتوری خروجی Vite در build استاندارد تا `publish()` / مانت `serve.py` / route preview بدون تغییر کار کنند. کلید مسیرِ خروجی `render_site` است (خط ۵۲۲) |
+| `DIST_DIR` | `str` | `"frontend/dist"` (خط ۴۳) | مقصد نسبی صفحات داخل درخت پروژه؛ عیناً همان دایرکتوری خروجی Vite در build استاندارد تا `publish()` / مانت `serve.py` / route preview بدون تغییر کار کنند. کلید مسیرِ خروجی `render_site` است (خط ۵۲۷) |
 | `TEMPLATES` | `dict[str, dict]` | دیکشنری ۱۰ کلیدی (خطوط ۵۳-۱۱۸) | بستهٔ قالب‌ها؛ کلید = id قالب که blueprint سریع نامش را می‌گوید. کلیدهای درونی هر entry: `name` (نام انسانی)، `description` (توضیح یک‌خطی برای catalog)، `matches` (tuple کلیدواژه‌های تطبیق، حروف کوچک، شامل معادل‌های فارسی). ده کلید: `home`، `list`، `detail`، `about`، `contact`، `gallery`، `pricing`، `dashboard`، `auth`، `fallback` |
 | `TEMPLATES["home"]` | `dict` | matches: `("home","landing","index","main page","hero","خانه","اصلی","صفحه اصلی","لندینگ")` (خط ۵۴-۶۰) | hero با نام سایت، tagline، کارت featureها و وضعیت زندهٔ API |
 | `TEMPLATES["list"]` | `dict` | matches: `("list","blog","posts","news","products","articles","archive","feed","لیست","وبلاگ","مقالات","محصولات","اخبار")` (خط ۶۱-۶۸) | گرید کارت آیتم‌های اصلی + بخش دادهٔ زنده |
@@ -114,19 +114,20 @@
 - **`_body_auth` — ۴۶۰-۴۷۳:** endpointهایی که pathشان `login/auth/register/session` دارد (۴۶۱-۴۶۳)؛ یادداشت «sign-in posts to …» یا placeholder (۴۶۴-۴۶۸)؛ فرم email/password با `onsubmit="return false"` (۴۷۰-۴۷۲). **تنها سازنده‌ای که `_api_section` ندارد** (بنگر §۷).
 - **`_body_fallback` — ۴۷۶-۴۸۰:** hero با title و `purpose` screen یا «a page of this site» + `_api_section`.
 
-### `_page(ctx: dict, pages: list[dict], entry: dict) -> str` — خطوط ۴۹۱-۵۰۴
-- **منطق:** `body = _BODIES[entry["template"]](ctx, entry)` (۴۹۳) و سپس اسکلت کامل: `<!DOCTYPE html>` با `lang="{language یا en}"` و `dir="rtl"` شرطی از `ctx["rtl"]` (۴۹۵-۴۹۶)، `meta charset` + `meta viewport` (۴۹۷-۴۹۸)، `<title>{title} · {site_name}</title>` (۴۹۹)، `<style>{_CSS}</style>` (۵۰۰)، `_nav` (۵۰۱)، `<main>{body}</main>` (۵۰۲)، footer ثابت «built with Lazarus · fast mode» (۵۰۳)، `<script>{_WIDGET_JS}</script>` (۵۰۴).
+### `_page(ctx: dict, pages: list[dict], entry: dict) -> str` — خطوط ۴۹۱-۵۰۹
+- **منطق:** `body = _BODIES[entry["template"]](ctx, entry)` (۴۹۳) و سپس اسکلت کامل: `<!DOCTYPE html>` با `lang="{language یا en}"` و `dir="rtl"` شرطی از `ctx["rtl"]` (۴۹۸+۵۰۱)، `meta charset` + `meta viewport` (۵۰۲-۵۰۳)، `<title>{title} · {site_name}</title>` (۵۰۴)، `<style>{_CSS}</style>` (۵۰۵)، `_nav` (۵۰۶)، `<main>{body}</main>` (۵۰۷)، footer ثابت «built with Lazarus · fast mode» (۵۰۸)، `<script>{_WIDGET_JS}</script>` (۵۰۹).
+- **TDC-07 (تیم گیت):** صفت `dir` پیش‌تر داخل expressionِ f-string محاسبه می‌شد (``{' dir=\"rtl\"' if ctx['rtl'] else ''}``) که در پایتون <۳.۱۲ SyntaxError است؛ اکنون در `dir_attr` (خط ۴۹۸) بیرون از f-string محاسبه می‌شود. گیت رگرسیون: `tests/test_syntax_compat.py`.
 - **امنیت:** فقط `entry["template"]` نامتابع است؛ از واژگان بستهٔ `_BODIES` می‌آید. تمام مقادیر متغیر قبلاً `_esc` شده‌اند.
 
-### `render_site(project) -> dict[str, str]` — خطوط ۵۱۱-۵۲۳
-- **خروجی:** `{f"{DIST_DIR}/{slug}.html": html}` — مسیرهای نسبی به ریشهٔ پروژه، دقیقاً درختی که `toolchain.publish` کپی و `serve.py` مانت می‌کند (docstring ۵۱۵-۵۱۷).
-- **منطق:** `ctx = _context(project)` (۵۱۸) و `plan = page_plan(project)` (۵۱۹) — که خودش دوباره `_context` صدا می‌زند؛ سپس برای هر entry یک صفحهٔ کامل با `_page(ctx, plan, entry)` (۵۲۱-۵۲۲).
+### `render_site(project) -> dict[str, str]` — خطوط ۵۱۶-۵۲۸
+- **خروجی:** `{f"{DIST_DIR}/{slug}.html": html}` — مسیرهای نسبی به ریشهٔ پروژه، دقیقاً درختی که `toolchain.publish` کپی و `serve.py` مانت می‌کند (docstring ۵۱۷-۵۲۱).
+- **منطق:** `ctx = _context(project)` (۵۲۲) و `plan = page_plan(project)` (۵۲۳) — که خودش دوباره `_context` صدا می‌زند؛ سپس برای هر entry یک صفحهٔ کامل با `_page(ctx, plan, entry)` (۵۲۶) و بازگشت (۵۲۷).
 - **مصرف‌کننده:** `toolchain.quick_build` گام ۱ (toolchain.py:405)؛ در test_fastmode_fc.py:213/406 هم مستقیم صدا زده می‌شود.
 
-### `render_page(project, slug: str) -> str` — خطوط ۵۲۶-۵۳۹
-- **نقش:** بازرندرِ تک‌صفحه‌ای با slug — «hot rebuild» حلقهٔ edit (docstring ۵۲۸-۵۳۱).
-- **منطق:** مثل `render_site` context و plan می‌سازد (۵۳۴-۵۳۵) و اولین entry با slug برابر را برمی‌گرداند (۵۳۶-۵۳۸).
-- **raises:** slug ناشناخته → `KeyError(f"no page {slug!r} in this site's plan")` (۵۳۹) — عمداً؛ docstring: «a silent empty page would publish a hole where content was» (۵۳۱-۵۳۲).
+### `render_page(project, slug: str) -> str` — خطوط ۵۳۱-۵۴۴
+- **نقش:** بازرندرِ تک‌صفحه‌ای با slug — «hot rebuild» حلقهٔ edit (docstring ۵۳۳-۵۳۶).
+- **منطق:** مثل `render_site` context و plan می‌سازد (۵۳۹-۵۴۰) و اولین entry با slug برابر را برمی‌گرداند (۵۴۱-۵۴۳).
+- **raises:** slug ناشناخته → `KeyError(f"no page {slug!r} in this site's plan")` (۵۴۴) — عمداً؛ docstring: «a silent empty page would publish a hole where content was» (۵۳۶-۵۳۷).
 
 ## ۶) پوشش ترتیبی فایل
 
@@ -155,16 +156,16 @@
 | ۳۷۱-۳۸۱ | کامنت سازنده‌ها + `_cards()` | helper گرید کارت مشترک |
 | ۳۸۴-۴۸۰ | ده `_body_*` | بدنهٔ `<main>` هر قالب؛ همه از `_esc`/`_cards`/`_api_section` تغذیه می‌شوند |
 | ۴۸۳-۴۸۸ | `_BODIES` | جدول گسيلِ نام قالب → سازنده |
-| ۴۹۱-۵۰۴ | `_page()` | اسکلت کامل سند HTML از بدنهٔ قالب |
-| ۵۰۷-۵۲۳ | کامنت + `render_site()` | نقطهٔ ورود build: همهٔ صفحات به‌صورت `{path: html}` |
-| ۵۲۶-۵۳۹ | `render_page()` | نقطهٔ ورود edit: بازرندر تک‌صفحه با KeyError عمدی |
+| ۴۹۱-۵۰۹ | `_page()` | اسکلت کامل سند HTML از بدنهٔ قالب |
+| ۵۱۲-۵۲۸ | کامنت + `render_site()` | نقطهٔ ورود build: همهٔ صفحات به‌صورت `{path: html}` |
+| ۵۳۱-۵۴۴ | `render_page()` | نقطهٔ ورود edit: بازرندر تک‌صفحه با KeyError عمدی |
 
-پوشش از خط ۱ تا ۵۳۹ بدون شکاف.
+پوشش از خط ۱ تا ۵۴۴ بدون شکاف.
 
 ## ۷) بازبینی سخت‌گیرانه
 
-1. **تداخل slug «index» و overwrite صفحهٔ خانه — `_slug`:۲۱۱ + `page_plan`:۲۳۹-۲۵۴ + `render_site`:۵۲۱-۵۲۲.** صفحهٔ خانه مستقیماً با `slug="index"` به plan می‌رود و `used` را پر نمی‌کند؛ گارد `while slug in used and slug != "index"` عمداً اجازه می‌دهد slug تکراریِ «index» بدون پسوند برگردد. اگر screen دومی هم route `/` داشته باشد (home_idx فقط اولی را برمی‌دارد) یا routeِ آن بعد از پاک‌سازی «index» شود، دو entry با slug «index» ساخته و در `render_site` کلید `frontend/dist/index.html` را **دوبار** می‌نویسند — خانهٔ رندرشده بی‌صدا overwrite می‌شود (ترتیب dict: ورودیِ بعدی می‌برد).
-2. **دوبار `_context` در هر render — `render_site`:۵۱۸-۵۱۹ + `page_plan`:۲۲۸.** `page_plan` خودش `_context` را صدا می‌زند؛ `render_site` اول خودش یک بار صدا می‌زند → ۶ فایل‌خوانی JSON به‌جای ۳ در هر build و دو snapshot از blueprint؛ اگر blueprint بین دو خواندن تغییر کند plan و ctx ناسازگار می‌شوند. `render_page` هم همین دوبلی را دارد (۵۳۴-۵۳۵) برای هر صفحهٔ ویرایش.
+1. **تداخل slug «index» و overwrite صفحهٔ خانه — `_slug`:۲۱۱ + `page_plan`:۲۳۹-۲۵۴ + `render_site`:۵۲۶-۵۲۷.** صفحهٔ خانه مستقیماً با `slug="index"` به plan می‌رود و `used` را پر نمی‌کند؛ گارد `while slug in used and slug != "index"` عمداً اجازه می‌دهد slug تکراریِ «index» بدون پسوند برگردد. اگر screen دومی هم route `/` داشته باشد (home_idx فقط اولی را برمی‌دارد) یا routeِ آن بعد از پاک‌سازی «index» شود، دو entry با slug «index» ساخته و در `render_site` کلید `frontend/dist/index.html` را **دوبار** می‌نویسند — خانهٔ رندرشده بی‌صدا overwrite می‌شود (ترتیب dict: ورودیِ بعدی می‌برد).
+2. **دوبار `_context` در هر render — `render_site`:۵۲۳-۵۲۴ + `page_plan`:۲۲۸.** `page_plan` خودش `_context` را صدا می‌زند؛ `render_site` اول خودش یک بار صدا می‌زند → ۶ فایل‌خوانی JSON به‌جای ۳ در هر build و دو snapshot از blueprint؛ اگر blueprint بین دو خواندن تغییر کند plan و ctx ناسازگار می‌شوند. `render_page` هم همین دوبلی را دارد (۵۳۹-۵۴۰) برای هر صفحهٔ ویرایش.
 3. **`_body_home`:۳۸۵-۳۸۶ کد مرده.** `[(…) for … in enumerate(ctx["features"])] or []` — comprehension روی لیست تهی خودش `[]` می‌دهد؛ `or []` بی‌اثر است (در `_body_about`:۴۱۰-۴۱۱ هم بدون `or []` همان معناست). نشانهٔ منشأ copy-paste.
 4. **`_body_auth`:۴۶۰-۴۷۳ بدون `_api_section`.** نُه سازندهٔ دیگر بخش API/وضعیت زنده را دارند؛ صفحهٔ auth ندارد. احتمالاً عمدی (فرم ورود بی‌نیاز از جدول API) اما با قرارداد ضمنیِ «هر صفحه صداقت API را نشان می‌دهد» ناسازگار است و در تست‌ها هم قفل نشده.
 5. **کوپلینگ ظریف markup↔JS — `_api_section`:۳۴۱-۳۴۳ ↔ `_WIDGET_JS`:۳۵۳.** path از `textContent` با `replace(/^loading/,"").replace("\u2026","").trim()` بیرون کشیده می‌شود. اگر path با «loading» شروع شود یا کاراکتر … را برگیرد (یا متن loading در نسخه‌های آینده عوض شود) probe مسیر غلط می‌زند؛ parse از روی متنِ نمایشی به‌جای data-attribute شکننده است.

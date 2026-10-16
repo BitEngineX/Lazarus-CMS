@@ -491,9 +491,14 @@ _BODIES = {
 def _page(ctx: dict, pages: list[dict], entry: dict) -> str:
     """One complete HTML document: skeleton + the template's body."""
     body = _BODIES[entry["template"]](ctx, entry)
+    # The dir attribute is computed outside the f-string expression: a backslash
+    # inside an f-string expression part is a SyntaxError on Python < 3.12
+    # (PEP 701 relaxation), which killed collection of the whole suite on the
+    # 3.10 CI leg. Keep f-string expressions backslash-free for 3.10 compat.
+    dir_attr = ' dir="rtl"' if ctx["rtl"] else ""
     return (
         f"<!DOCTYPE html>\n<html lang=\"{_esc(ctx['language'] or 'en')}\""
-        f"{' dir=\"rtl\"' if ctx['rtl'] else ''}>\n<head>\n"
+        f"{dir_attr}>\n<head>\n"
         f"<meta charset=\"utf-8\">\n"
         f"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
         f"<title>{_esc(entry['title'])} · {_esc(ctx['site_name'])}</title>\n"
