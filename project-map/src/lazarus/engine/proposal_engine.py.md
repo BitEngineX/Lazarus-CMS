@@ -428,3 +428,8 @@
 > نویسنده: عامل STATE · PR: agent/state/budget-contract
 
 `quick()` (بخش «the spend و API در 1153-1206 فعلی») به‌جای `meter.charge()` اکنون `budget.reserve_call("proposal")` می‌سازد — رزرو اتمی پیش از هر send (CORE-PERSIST-005) — و آن را با `lib.set_call_reservation()` روی thread می‌گذارد؛ هر دو `ask_json` (اصلی و schema-retry) درون همان رزرو در `try/finally` اجرا می‌شوند و `clear_call_reservation()` همیشه پاک می‌کند. اثر: هر تلاش فیزیکی (parse retry و transport retry) پیش از send گیت می‌شود (total cap تمام → صفر HTTP و مسیر skeleton)، در `attempts`/`retries` متر صادقانه شمرده می‌شود و timeout HTTP به زمان باقی‌مانده محدود است. شمارش دستی `count_retry()` schema-retry حذف شد — شمارش توسط رزرو انجام می‌شود و دیگر مضاعف نمی‌شود. سمت لغو (polling should_stop در همین تابع) در PR جداگانهٔ PB-10 می‌آید.
+## به‌روزرسانی STATE — PB-02: اتمی‌شدن apply_change (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb02-atomic-apply-change
+
+`apply_change()` کل بازنویسی (merge brief، موج پاسخ، گیت‌ها، audit، repair) را روی `copy.deepcopy(data)` اجرا می‌کند و تنها نقطهٔ commit، `source.clear(); source.update(data)` درست قبل از بازگشت `ok:True` است. مسیرهای خطا (AIError، payload غیر-dict، affected_ids تهی، stop پیش/حین موج) بدون هیچ commit برگشت می‌خورند — سند caller بایت‌به‌بایت دست‌نخورده می‌ماند و `confirmed`/`user_confirmed` فقط در موفقیت باطل می‌شوند. docstring به قرارداد تازه به‌روز شد. (قبلاً merge در ۱۳۰۲ پیش از validate انجام می‌شد و session.py نتیجهٔ ok:false را persist می‌کرد.)

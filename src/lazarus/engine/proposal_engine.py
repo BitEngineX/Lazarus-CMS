@@ -27,6 +27,7 @@ This module fixes that with a different shape:
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -1247,12 +1248,21 @@ def quick(description: str, *, data: dict | None = None,
 def apply_change(data: dict, request: str, progress=None,
                  should_stop: Callable[[], bool] | None = None) -> dict:
     """
-    Apply a change in one step.
+    Apply a change in one step, atomically.
 
-    `should_stop`, when given, is polled before the rewrite wave and while it
-    is submitting. A stop request returns `{"ok": False, "stopped": True}`
-    with the caller's `data` only partially updated in memory -- the document
-    on disk is untouched, so a retry replays the whole change cleanly.
+    The whole rewrite -- brief merge, answer wave, gates, audit, repair --
+    runs on a deep copy of the caller's document and is committed back
+    only when every step succeeds (PB-02). Before this fix a revision
+    that failed after the brief merge left the confirmed brief mutated
+    with `confirmed=True` still set, and the CMS persisted exactly that.
+    A stop, a malformed plan, an empty affected_ids or a gate failure now
+    leaves the caller's object byte-for-byte untouched; the caller keeps
+    deciding what the disk keeps.
+
+    `should_stop`, when given, is polled before the rewrite wave and while
+    it is submitting. A stop request returns `{"ok": False,
+    "stopped": True}` and nothing is committed -- the document on disk is
+    untouched, so a retry replays the whole change cleanly.
 
     The original asked the user what they wanted to change *after* they had
     already said so, then patched one or two answers and left the other 56
@@ -1263,6 +1273,8 @@ def apply_change(data: dict, request: str, progress=None,
         if progress:
             progress(message)
 
+    source = data
+    data = copy.deepcopy(source)      # every mutation below lands on the copy
     brief = data.get("project_brief") or {}
     description = data.get("user_description") or ""
 
@@ -1395,6 +1407,12 @@ Return ONLY:
 
     data["confirmed"] = False
     data["user_confirmed"] = False
+
+    # The only commit point (PB-02): everything above either succeeded on
+    # the copy or returned early -- the caller's document never sees a
+    # partial revision.
+    source.clear()
+    source.update(data)
 
     return {
         "ok": True,

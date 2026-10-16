@@ -558,9 +558,9 @@ class Session:
                         job, proposal_engine.STAGE_COUNT,
                         labels=_STANDARD_PROPOSAL_LABELS_FA)
                     proposal = proposal_engine.load_proposal(path)
-                    proposal_engine.apply_change(proposal, change,
-                                                 progress=report,
-                                                 should_stop=lambda: job.stopping)
+                    change_report = proposal_engine.apply_change(
+                        proposal, change, progress=report,
+                        should_stop=lambda: job.stopping)
                     if job.stopping:
                         # `apply_change` only reaches the caller's save when it
                         # ran to the end, so the proposal on disk is still the
@@ -569,6 +569,16 @@ class Session:
                         self._settle(PROPOSAL_REVIEW)
                         return self._say(self._text("stopped") + "\n"
                                          + self._text("resume"))
+                    if not change_report.get("ok"):
+                        # PB-02: a failed revision used to be persisted with
+                        # its mutated brief and confirmed=True still set --
+                        # the next build then mixed the new scope with the
+                        # old answers. Nothing is saved now: the failed
+                        # change surfaces as the job's error, the confirmed
+                        # proposal on disk stays authoritative.
+                        raise lib.AIError(str(change_report.get("error")
+                                              or "the change could not be "
+                                                "applied"))
                     proposal_engine.save_proposal(proposal, path)
                 elif depth == "quick":
                     # The one-call document, with the quick map's own three
