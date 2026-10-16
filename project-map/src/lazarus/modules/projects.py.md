@@ -205,3 +205,11 @@ docstring (۱۴۴–۱۴۹) قرارداد را می‌بندد: `paths.artifact
 **این فایل چه چیزهایی را مصرف می‌کند** (باز):
 - `engine.paths.set_workspace` (خط ۱۵۲) — و از این رو به‌طور غیرمستقیم قرارداد `paths.artifact()/workspace()` را برای فراخوان‌ها فعال می‌کند.
 - قرارداد duck-typing: `config.base_dir` (خط ۱۷۲) — پیاده‌سازی واقعی `core.config.Config`.
+
+---
+
+## به‌روزرسانی STATE — MRT-05: pointer و session با temp یکتا (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/mrt05-project-context (پشته‌ای روی cp002-atomic-lock)
+
+`set_current()` و `write_json()` از `core.atomic.atomic_write_text` می‌گذرند: نام ثابت `.current.tmp`/`session.json.tmp` حذف شد — دو thread هم‌زمان دیگر در replace با FileNotFoundError به 500 نمی‌خورند (پروب ممیزی: ۲×۵۰ نوشتن بدون خطا). فایل نهایی 0600.
