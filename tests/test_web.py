@@ -683,11 +683,17 @@ def test_running_poll_reports_the_conversation_state(auth_client):
 
 def test_failed_poll_still_reports_a_state(auth_client):
     """A stage that died must not take the whole bar down with it."""
+    import json
+
     job = _finish("blueprint", boom="quota exhausted")
     data = auth_client.get(f"/api/build/{job.id}").get_json()
     assert data["status"] == "error"
     assert data["state"] == "idle"          # the session never moved
-    assert "quota exhausted" in data["response"]
+    # WEBCLI-04: the raw message stays in memory and the log; the page gets
+    # the catalog sentence plus the correlation id.
+    assert "quota exhausted" not in json.dumps(data, ensure_ascii=False)
+    assert "خطای غیرمنتظره" in data["response"]
+    assert job.id in data["response"]
 
 
 def test_reply_survives_a_browser_that_stopped_polling(auth_client):
@@ -897,12 +903,18 @@ def test_fetch_models_translates_network_errors(auth_client, monkeypatch):
     assert "10.0.0.1" not in body["error"]
 
 
-def test_job_error_string_passes_bounded(auth_client, app_ctx):
-    """A long raw error on a finished job is capped to a sentence, not a log."""
+def test_job_error_string_is_translated_not_passed_through(auth_client, app_ctx):
+    """WEBCLI-04: a long raw error is catalogued, never truncated raw.
+
+    The old contract capped the string to a sentence; the audit showed the
+    sentence itself could quote a config path or an API key. The catalog
+    line plus the correlation id replace it wholesale.
+    """
     job = _finish("blueprint", boom="x" * 400)
     data = auth_client.get(f"/api/build/{job.id}").get_json()
-    assert len(data["response"]) <= 205
-    assert data["response"].endswith("...")
+    assert "x" * 50 not in data["response"]
+    assert "خطای غیرمنتظره" in data["response"]
+    assert job.id in data["error"]
 
 
 def test_unhandled_500_answers_json_and_logs(client, app_ctx):

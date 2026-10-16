@@ -207,8 +207,16 @@ def test_friendly_error_names_the_rate_limit_exception():
     assert "محدودیت نرخ" in message and "429" in message
 
 
-def test_friendly_error_leaves_other_failures_alone():
-    assert _friendly_error("an ordinary failure") == "an ordinary failure"
+def test_friendly_error_translates_unknown_string_failures_safely():
+    """WEBCLI-04: a stored job string never passes through raw.
+
+    The raw text can quote paths, URLs or secrets a library chose to print;
+    only the curated rate-limit clock survives verbatim, everything else
+    becomes the catalog line and the log (keyed by the job id) holds the
+    detail.
+    """
+    assert _friendly_error("an ordinary failure") == \
+        "خطای غیرمنتظره‌ای رخ داد؛ جزئیات در لاگ سرور ثبت شد."
     assert "دسترس نیست" in _friendly_error(AIError("connection refused"))
 
 

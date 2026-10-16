@@ -24,6 +24,7 @@ where stopping leaves the project consistent and resumable.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import traceback
@@ -44,6 +45,10 @@ RUNNING = "running"
 DONE = "done"
 FAILED = "failed"
 STOPPED = "stopped"
+
+# WEBCLI-04: the protected log a failed job's traceback belongs to. The poll
+# shows the job id; this entry, keyed by the same id, is where the frames are.
+logger = logging.getLogger(__name__)
 
 
 class Job:
@@ -276,11 +281,15 @@ class Registry:
         try:
             job.result = work(job)
         except Exception as exc:  # noqa: BLE001 -- a dead thread must report why
-            # The traceback goes to the log rather than to the page: the user
-            # gets the message, and whoever is looking at the log gets the
-            # frames. Losing it entirely is how a failed build becomes
-            # "something went wrong" with nothing to act on.
+            # WEBCLI-04: the traceback belongs to protected logs only. It goes
+            # to the in-memory job log (registry diagnostics; the poll no
+            # longer ships it) and to the server log keyed by the job id --
+            # the id is the correlation handle the browser's catalog message
+            # shows, so whoever can read the log can match the frames. Raw
+            # exception text stays in `job.error` for classification and log
+            # matching; it never crosses to the page or the history.
             job.log("TRACEBACK\n" + traceback.format_exc())
+            logger.error("job %s (%s) failed", job.id, job.kind, exc_info=exc)
             job._finish(FAILED, str(exc) or exc.__class__.__name__)
             return
         finally:
