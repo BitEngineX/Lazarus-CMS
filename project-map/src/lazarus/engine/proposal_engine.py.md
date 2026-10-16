@@ -433,3 +433,8 @@
 > نویسنده: عامل STATE · PR: agent/state/pb02-atomic-apply-change
 
 `apply_change()` کل بازنویسی (merge brief، موج پاسخ، گیت‌ها، audit، repair) را روی `copy.deepcopy(data)` اجرا می‌کند و تنها نقطهٔ commit، `source.clear(); source.update(data)` درست قبل از بازگشت `ok:True` است. مسیرهای خطا (AIError، payload غیر-dict، affected_ids تهی، stop پیش/حین موج) بدون هیچ commit برگشت می‌خورند — سند caller بایت‌به‌بایت دست‌نخورده می‌ماند و `confirmed`/`user_confirmed` فقط در موفقیت باطل می‌شوند. docstring به قرارداد تازه به‌روز شد. (قبلاً merge در ۱۳۰۲ پیش از validate انجام می‌شد و session.py نتیجهٔ ok:false را persist می‌کرد.)
+## به‌روزرسانی STATE — PB-05: گیت ساختاری load_proposal (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb05-loader-gates
+
+شرط load_proposal از «وجود کلید project_proposal» به «project_proposal باید dict باشد» سخت‌گیرانه شد؛ `{"project_proposal": []}` که قبلاً در حلقهٔ ارتقای schema با AttributeError می‌مرد، اکنون مثل JSON خراب قرنطینهٔ `.broken` می‌شود و blank template برمی‌گردد. مسیر syntax-خراب (`_keep_broken_copy`) دست‌نخورده است.

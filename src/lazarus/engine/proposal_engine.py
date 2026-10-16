@@ -99,7 +99,11 @@ def load_proposal(path: str = PROPOSAL_PATH) -> dict:
         _keep_broken_copy(path)
         return blank_proposal()
 
-    if not isinstance(data, dict) or "project_proposal" not in data:
+    if not isinstance(data, dict) or not isinstance(
+            data.get("project_proposal"), dict):
+        # PB-05: `{"project_proposal": []}` parsed fine and then died on
+        # the first .get in the schema upgrade below. A container-level
+        # corruption quarantines exactly like the syntactic case.
         _keep_broken_copy(path)
         return blank_proposal()
 
