@@ -201,6 +201,16 @@ class Repair:
                     "step": step}
 
         for attempt in range(1, rounds + 1):
+            # MRT-08: the stop contract -- polled before every mutation, the
+            # same rule executor/runtime_agent/toolchain already follow. A
+            # job flagged stopping must not rewrite one more file; what it
+            # already rewrote stays (each rewrite was followed by a green
+            # check, so the tree is consistent), and the outcome says why.
+            if self.job is not None and self.job.stopping:
+                self._log("  stopping on request -- no further rewrites")
+                return {"ok": False, "rounds": attempt - 1,
+                        "fixed": list(self.fixed),
+                        "reason": "stopped on request", "step": step}
             target = self._blame(step.detail)
             if not target:
                 self._log("  the failure does not name a file in this project, "
@@ -452,6 +462,13 @@ class Repair:
             fatal, soft = check_file(instruction, fixed, relative)
             missing = fatal + soft
             if not missing:
+                # MRT-08: the stop may have arrived while the reply was in
+                # flight -- the write is the mutation, and it must not happen
+                # after the flag is up.
+                if self.job is not None and self.job.stopping:
+                    self._log("  stopping on request -- the reply is dropped, "
+                              f"{relative} stays as it was")
+                    return False
                 try:
                     self.editor.overwrite(relative, fixed)
                 except EditorError as exc:

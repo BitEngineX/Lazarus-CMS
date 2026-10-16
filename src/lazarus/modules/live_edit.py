@@ -302,6 +302,11 @@ def run_edit(project, message: str, *, job, ask, output_dir) -> dict:
     patched: list[str] = []
     reason = ""
     for target in targets[:MAX_FILES]:
+        # MRT-08: the stop contract -- polled before every mutation. A job
+        # flagged stopping must not start another patch.
+        if job.stopping:
+            reason = reason or "stopped on request before the next patch"
+            break
         if budget.expired or budget.calls_left <= 0 or capped_ask is None:
             reason = reason or "the edit budget was spent before a patch"
             break
@@ -337,6 +342,11 @@ def run_edit(project, message: str, *, job, ask, output_dir) -> dict:
             path, code = None, ""
         if path is None:
             continue
+        # MRT-08: the stop arrived while the reply was in flight -- the write
+        # is the mutation, and it must not happen after the flag is up.
+        if job.stopping:
+            reason = reason or "stopped on request before the write"
+            break
         try:
             editor.overwrite(path, code)
         except EditorError as exc:
@@ -344,8 +354,23 @@ def run_edit(project, message: str, *, job, ask, output_dir) -> dict:
             continue
         patched.append(path)
         emit("patched", path=path)
+        if job.stopping:
+            break
         if len(patched) >= MAX_FILES or budget.calls_left <= 0:
             break
+
+    # MRT-08: a stop with patches already written leaves the tree mutated
+    # while nothing was deployed -- exactly the side-effect/status mismatch
+    # the audit flagged. The deploy phase never ran (it happens after this
+    # loop), so the server still serves the pre-edit code: revert the tree
+    # to the mark and the two agree again, honestly, without a restart.
+    if job.stopping and patched:
+        undone = editor.revert_to(mark)
+        reason = (f"stopped on request; {len(undone)} written file(s) "
+                  "reverted, nothing was deployed")
+        emit("preview_ready", applied=0, rolled_back=True, degraded=True,
+             reason=reason)
+        return _result(False, [], undone, budget, events, reason)
 
     if not patched:
         emit("preview_ready", applied=0, degraded=True, reason=reason)
