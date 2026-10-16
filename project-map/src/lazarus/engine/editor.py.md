@@ -217,3 +217,7 @@ docstring کلاس (۱۱۹–۱۲۷): «Every file operation the build is allowe
 ## بسته‌شدن EDT-JRN-003 (PR #63)
 
 `_load_journal` شکل را سخت می‌گیرد (`_journal_is_trustworthy`: dict با root و entries لیستی از dictهای دارای op/path رشته‌ای) و root را با realpath دو طرف مقایسه می‌کند؛ هر عدم‌اطمینان → قرنطینه `editor_journal.json.rejected-<stamp>` و reset با note علت — ژورنال بیگانه هرگز در برابر این درخت replay نمی‌شود (repro ممیزی: حذف victim.txt مشروع). پروب‌ها: `tests/test_edt_jrn_003_root.py` (۷ پروب).
+
+## بسته‌شدن EDT-SCALE-005 (PR #66)
+
+`JOURNAL_MAX_ENTRIES = 2 × BACKUP_KEEP`: سقف entries ژورنال (قدیمی‌ها اول بیرون — بکاپ‌هایشان قبلاً prune شده)، offset یکنوا `_journal_offset` که mark()/revert_to() را مطلق نگه می‌دارد، فایل بازنویسی‌شده در هر record کران‌دار (~۴۰۰ entry) — I/O تجمعی دیگر با طول بیلد بی‌حد نیست. فیلد `offset` در schema ژورنال افزوده شد (باز یکتاساز EDT-JRN-003 آن را می‌پذیرد؛ ژورنال قدیمی بدون offset هم معتبر است). پروب‌ها: `tests/test_edt_scale_005_journal_cap.py` (۵ پروب).
