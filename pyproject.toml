@@ -31,6 +31,11 @@ version = { attr = "lazarus.__version__" }
 # tested and the working tree does not, silently, with everything green.
 pythonpath = ["src"]
 testpaths = ["tests"]
+# XPASS is a policy failure (audit finding TDC-01): a regression lock that
+# starts passing again must never degrade back into a silently-tolerated
+# "expected fail". With this, any xfail marker that outlives its fix turns
+# the suite red -- and tests/test_qa_gates.py bans new markers outright.
+xfail_strict = true
 
 [tool.setuptools.packages.find]
 where = ["src"]

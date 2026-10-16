@@ -7,7 +7,7 @@
 | مورد | مقدار |
 |---|---|
 | مسیر نسبی | `.github/workflows/ci.yml` |
-| تعداد خطوط واقعی | ۳۰ |
+| تعداد خطوط واقعی | ۳۵ (پس از فیکس TDC-01: ۳۰ + ۵ خط کامنت سیاست XPASS) |
 | نوع فایل | GitHub Actions workflow (YAML) |
 | جایگاه در پکیج | زیرساخت CI ریپو؛ خارج از پکیج `lazarus_cms`، ولی مستقیماً `lazarus.engine.test_runner` را اجرا می‌کند |
 | خلاصهٔ یک‌خطی نقش | یک job به نام `test` روی دو نسخهٔ پایتون (3.10 و 3.12) برای هر push به main و هر PR: نصب editable با dev deps، اجرای `pytest -q` و سپس selftest آفلاین موتور (۲۲۱ چک بدون کال API) |
@@ -54,9 +54,9 @@
 | ۱۶ | step چک‌اوت | `uses: actions/checkout@v4` |
 | ۱۷–۲۰ | step پایتون | `uses: actions/setup-python@v5` با `python-version: ${{ matrix.python-version }}` و `cache: pip` |
 | ۲۱–۲۲ | step نصب | نام «Install package with dev deps»؛ فرمان `pip install -e ".[dev]"` |
-| ۲۳–۲۴ | step تست | نام «Run test suite»؛ فرمان `pytest -q` |
-| ۲۵–۲۸ | کامنت انگلیسی | «The engine's own offline harness (221 checks over parsing, checkpointing, gates and prompt rendering) used to run only when someone remembered to invoke it by hand. Green pytest never covered it, and the equal-looking "221" on both sides made that easy to miss.» — مستندسازی ریشهٔ افزودن step بعدی |
-| ۲۹–۳۰ | step selftest | نام «Engine self-test (offline, no API calls)»؛ فرمان `python -m lazarus.engine.test_runner --offline` |
+| ۲۳–۲۹ | step تست + کامنت سیاست | نام «Run test suite»؛ فرمان `pytest -q`؛ کامنت TDC-01 (تیم گیت): `xfail_strict=true` در pyproject یعنی XPASS=شکست و نگهبان صفر مارکر `tests/test_qa_gates.py` |
+| ۳۰–۳۳ | کامنت انگلیسی | «The engine's own offline harness (221 checks over parsing, checkpointing, gates and prompt rendering) used to run only when someone remembered to invoke it by hand. Green pytest never covered it, and the equal-looking "221" on both sides made that easy to miss.» — مستندسازی ریشهٔ افزودن step بعدی |
+| ۳۴–۳۵ | step selftest | نام «Engine self-test (offline, no API calls)»؛ فرمان `python -m lazarus.engine.test_runner --offline` |
 
 ## ۶) پوشش ترتیبی فایل (هیچ بازه‌ای جا نیفتد)
 
@@ -69,9 +69,9 @@
 | ۹–۱۴ | job `test`: رانر، strategy، ماتریس پایتون 3.10/3.12 | سازگاری پکیج را روی کف و سقف نسخه‌های پایتون تضمین می‌کند |
 | ۱۵–۲۰ | دو step محیطی (checkout + setup-python با کش pip) | آماده‌سازی رانر |
 | ۲۱–۲۲ | نصب `pip install -e ".[dev]"` | dev extras (pytest و ابزارها) همراه خود پکیج |
-| ۲۳–۲۴ | اجرای `pytest -q` | دروازهٔ اول کیفیت |
-| ۲۵–۲۸ | کامنت تاریخچهٔ selftest | توضیح چرایی step بعدی — جلوگیری از حذف آینده با پندار «تکرارِ pytest» |
-| ۲۹–۳۰ | اجرای `python -m lazarus.engine.test_runner --offline` | دروازهٔ دوم: ۲۲۱ چک آفلاین موتور؛ صفر هزینهٔ API |
+| ۲۳–۲۹ | اجرای `pytest -q` با کامنت سیاست | دروازهٔ اول کیفیت؛ XPASS=failure (TDC-01) |
+| ۳۰–۳۳ | کامنت تاریخچهٔ selftest | توضیح چرایی step بعدی — جلوگیری از حذف آینده با پندار «تکرارِ pytest» |
+| ۳۴–۳۵ | اجرای `python -m lazarus.engine.test_runner --offline` | دروازهٔ دوم: ۲۲۱ چک آفلاین موتور؛ صفر هزینهٔ API |
 
 ## ۷) بازبینی سخت‌گیرانه
 
