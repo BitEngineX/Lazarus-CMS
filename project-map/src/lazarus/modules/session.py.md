@@ -428,3 +428,11 @@ opening از `program = projects.read_json(project.program_path, default={})` (�
 
 ### این فایل چه چیزهایی را مصرف می‌کند (خلاصهٔ جهت دوم)
 از موتور: `proposal_engine.quick/build_proposal/apply_change/load_proposal/save_proposal/iter_items`، `blueprint_engine.quick_blueprint/build_blueprint/load_blueprint/save_blueprint/clear_attempts/remaining_units/exhausted_units`، `compiler_engine.compile_blueprint/save_program/CompileError`، `intake.*`، `lib.use_config/has_key/ask_ai/describe_endpoint`، `gates_vocabulary.*`؛ از ماژول‌ها: `jobs.registry/Busy`، `projects.current/get/set_current/read_json/write_json`، `executor.Executor`، `toolchain.build/PUBLISH_MANIFEST`، `live_edit.run_edit`. در جهت دیگری هیچ ماژولی از `modules/` این فایل را import نمی‌کند — `session` سرِ زنجیره است و به همین دلیل import حلقه‌ای ندارد (`__init__.py:16` صراحتاً یادآوری می‌کند که session از طریق executor تا موتور را لود می‌کند و چیزی re-export نمی‌شود).
+
+---
+
+## به‌روزرسانی STATE — PB-04: شاخهٔ quick session بر اساس mode (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb04-mode-authority
+
+شاخهٔ تصمیم در `_run_blueprint` (خطوط ~726-740) از `blueprint.get("quick")` به `blueprint_engine.blueprint_mode(blueprint) == "quick"` تغییر کرد — وجود کلید تاریخی دیگر فرود «quick کامل» را برای ران استانداردِ ناقص نمی‌خرد.

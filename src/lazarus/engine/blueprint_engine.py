@@ -102,6 +102,25 @@ MAX_REPAIR_ROUNDS = int(os.environ.get("LAZARUS_BP_REPAIR_ROUNDS", "2"))
 # ══════════════════════════════════════════════════════════════════════
 
 
+def blueprint_mode(data: dict) -> str:
+    """
+    The artifact's authoritative mode: "quick" or "standard".
+
+    PB-04: whether a run is Quick used to be inferred from the presence of
+    a `data["quick"]` telemetry key -- and a standard run that resumed a
+    quick checkpoint kept that key, so a half-built standard design could
+    present itself as a complete quick one. Both writers now stamp
+    `data["mode"]`; the key-presence heuristic only serves artifacts
+    written before the field existed.
+    """
+    if not isinstance(data, dict):
+        return "standard"
+    mode = data.get("mode")
+    if mode in ("quick", "standard"):
+        return mode
+    return "quick" if data.get("quick") else "standard"
+
+
 def blueprint_report(data: dict) -> dict:
     methods = [m for c in classes_of(data) for m in c.get("methods") or []]
     contracted = [m for m in methods if m.get("inputs") is not None]
@@ -124,10 +143,14 @@ def blueprint_report(data: dict) -> dict:
         "units_failed": len(data["progress"]["failed"]),
     }
     # Quick runs carry their own telemetry block; standard blueprints never
-    # grow this key, so nothing downstream has to learn a new shape.
-    quick = data.get("quick")
-    if quick:
-        report["quick"] = quick
+    # grow this key, so nothing downstream has to learn a new shape. The
+    # discriminator is the authoritative mode (PB-04), not the historical
+    # presence of the key: a standard run that inherited a quick checkpoint
+    # must not advertise quick numbers it did not earn.
+    if blueprint_mode(data) == "quick":
+        quick = data.get("quick")
+        if quick:
+            report["quick"] = quick
     return report
 
 
@@ -193,6 +216,15 @@ def build_blueprint(
             progress(message)
 
     data = load_blueprint(path) if resume else blank_blueprint()
+    # PB-04: a standard run must not inherit a quick map's state. The quick
+    # marker used to survive the transition, so a standard run that stopped
+    # early could be announced as a complete quick design. Fresh rebuild is
+    # the safe side of the transition (the alternative -- rejecting -- just
+    # moves the decision to the caller).
+    if resume and blueprint_mode(data) == "quick":
+        say("  ! the existing blueprint is a quick map - starting fresh so "
+            "the standard design is built on standard state only")
+        data = blank_blueprint()
     # The cap applies to this run; the checkpoint records the lifetime cost.
     budget = Budget(max_calls, spent_before=data["progress"].get("calls_used", 0))
 
@@ -215,6 +247,9 @@ def build_blueprint(
         "proposal_score": (proposal.get("audit") or {}).get("status"),
         "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
+    # The authoritative mode stamp (PB-04): consumers branch on this, never
+    # on the historical presence of a telemetry key.
+    data["mode"] = "standard"
 
     def wanted(stage: str) -> bool:
         return only is None or only == stage
@@ -514,6 +549,8 @@ def quick_blueprint(
         "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "mode": "quick",
     }
+    # The authoritative mode stamp (PB-04).
+    data["mode"] = "quick"
 
     if budget is None:
         budget = Budget(max_calls=max_calls)

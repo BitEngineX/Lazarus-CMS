@@ -142,3 +142,11 @@
 - سطح پایین‌تر: چهار زیرماژول store/units/stages/validate توسط همین فایل مصرف می‌شوند و هرگز مستقیماً توسط session.
 
 **این چه چیزی را می‌خواند/صدا می‌زند:** `engine/lib.py` (AIError و در عمق call chain: ask_json/Budget لاگ‌پذیر)، `blueprint_store.py` (Budget، چک‌پوینت، batchها)، `blueprint_units.py` (`_run_units` — استخر اجرای موازی)، `blueprint_stages.py` (کال‌های مدل و applyها + مسیر quick map)، `blueprint_validate.py` (validate/repair/validate_quick)، و فایل JSON قالب `src/lazarus/engine/json/blueprint_blank.json` (از طریق `blank_blueprint`).
+
+---
+
+## به‌روزرسانی STATE — PB-04: mode نویسندهٔ مطلق (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb04-mode-authority
+
+تابع تازهٔ `blueprint_mode(data)` — discrimiator مرجع: `data["mode"]` اگر quick/standard باشد؛ در نبود آن (artifactهای قدیمی) fallback به presence کلید quick. هر دو نویسنده مهر می‌زنند: `build_blueprint` → `data["mode"]="standard"`، `quick_blueprint` → `"quick"`. `build_blueprint` با resume روی artifact quick → fresh rebuild با پیام صادقانه (گذار Quick→Standard دیگر state quick را به ارث نمی‌برد). `blueprint_report` فقط در mode==quick بلوک quick را گزارش می‌کند — artifact استاندارد با کلید legacy دیگر خود را quick کامل معرفی نمی‌کند.
