@@ -458,6 +458,96 @@ def test_free_port_does_not_hand_out_the_same_port_twice():
 
 
 # ══════════════════════════════════════════════════════════════════════
+#  The tests gate never lies: "never ran" is not a pass (audit TDC-02)
+# ══════════════════════════════════════════════════════════════════════
+
+def _fake_venv(src: Path, exit_code: int = 0) -> Path:
+    """A `.venv/bin/python` that answers nothing: exit_code for every call."""
+    python = src / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True, exist_ok=True)
+    python.write_text(f"#!/bin/sh\nexit {exit_code}\n", encoding="utf-8")
+    python.chmod(0o755)
+    return python
+
+
+def test_run_tests_without_a_venv_fails_closed(tmp_path):
+    """No venv means the suite never ran. That is a state, not a pass."""
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+
+    step = runtime.run_tests(project.src)
+
+    assert step.ok is False
+    assert "never ran" in step.detail
+    assert runtime.TESTS_SKIPPED in step.detail
+
+
+def test_run_tests_without_a_generated_suite_fails_closed(tmp_path):
+    """A venv without backend/tests proves nothing either."""
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    _fake_venv(project.src)
+
+    step = runtime.run_tests(project.src)
+
+    assert step.ok is False
+    assert "never ran" in step.detail
+
+
+def test_run_tests_with_a_broken_pytest_fails_closed(tmp_path):
+    """
+    pytest missing from the venv and uninstallable used to be a green
+    'skipping the suite'. The suite still never ran: the step must fail.
+    """
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    _fake_venv(project.src, exit_code=1)
+    (project.src / "backend" / "tests").mkdir()
+
+    step = runtime.run_tests(project.src)
+
+    assert step.ok is False
+    assert "never ran" in step.detail
+
+
+def test_standard_build_does_not_publish_when_the_suite_never_ran(
+        tmp_path, monkeypatch):
+    """
+    The chain's gate: import fine, no venv for the suite -- the build stops
+    before publish instead of shipping a site whose endpoints were never
+    exercised by anything.
+    """
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    output = tmp_path / "output"
+    _patch_happy_install(monkeypatch)
+
+    result = toolchain.build(project, output)
+
+    assert not result["ok"]
+    assert result["failed"] == "tests"
+    assert "never ran" in result["reason"]
+
+
+def test_unverified_opt_in_ships_with_the_label(tmp_path, monkeypatch):
+    """
+    The explicit operator bypass: allow_unverified=True keeps the pipeline
+    running, and the step says out loud that the suite never ran.
+    """
+    project = FakeProject(tmp_path)
+    _minimal_backend(project.src)
+    output = tmp_path / "output"
+    _patch_happy_install(monkeypatch)
+
+    result = toolchain.build(project, output, allow_unverified=True)
+
+    assert result["ok"], result["reason"]
+    tests_step = next(s for s in result["steps"] if s["name"] == "tests")
+    assert "never ran" in tests_step["detail"]
+    assert "unverified" in tests_step["detail"]
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  The sequence
 # ══════════════════════════════════════════════════════════════════════
 
@@ -525,8 +615,11 @@ def test_build_repairs_then_publishes_and_serves(tmp_path, monkeypatch):
         lambda src, job=None, **kw: toolchain.Step("serve", True,
                                                   "http://localhost:5123/"))
 
+    # No venv in this tree: the tests gate is deliberately bypassed --
+    # this test is about the import-repair mechanics, not the gate.
     result = toolchain.build(project, output,
-                             ask=lambda *a, **k: fixed_file)
+                             ask=lambda *a, **k: fixed_file,
+                             allow_unverified=True)
 
     assert result["ok"], result["reason"]
     assert result["url"] == "http://localhost:5123/"
@@ -677,7 +770,8 @@ def test_build_repairs_a_cascade_longer_than_one_pass(tmp_path, monkeypatch):
         lambda src, job=None, **kw: toolchain.Step("serve", True,
                                                   "http://localhost:5124/"))
 
-    result = toolchain.build(project, output, ask=cascade_ask)
+    result = toolchain.build(project, output, ask=cascade_ask,
+                             allow_unverified=True)
 
     assert result["ok"], result["reason"]
     import_outcome = result["repairs"].get("import") or {}
@@ -935,7 +1029,7 @@ def test_the_tests_phase_converges_like_the_import_phase(tmp_path, monkeypatch):
     output = tmp_path / "output"
     _patch_happy_install(monkeypatch)
 
-    def fake_run_tests(src, job=None):
+    def fake_run_tests(src, job=None, **_):
         admin = (project.src / "backend/routes/admin.py").read_text("utf-8")
         if "# REPAIRED-ADMIN" not in admin:
             return toolchain.Step("tests", False,
@@ -1066,7 +1160,9 @@ def test_the_check_runs_once_after_repair_not_twice(tmp_path, monkeypatch):
     _patch_happy_install(monkeypatch)
     monkeypatch.setattr(toolchain, "install_backend", fake_pip)
 
-    result = toolchain.build(project, output, ask=lambda *a, **k: _FIXED_APP)
+    result = toolchain.build(project, output,
+                             ask=lambda *a, **k: _FIXED_APP,
+                             allow_unverified=True)
 
     assert result["ok"], result["reason"]
     assert state["pip_calls"] == 2, (

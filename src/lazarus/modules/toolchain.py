@@ -428,8 +428,12 @@ def _build_quick(project, output_dir, *, job=None, ask=None,
                        "published without the API: "
                        + (first_line[-1] if first_line else "unknown error"))
 
-    # 3. The generated tests. Without a venv `run_tests` is a documented
-    #    no-op, so the quick path runs it for the record only.
+    # 3. The generated tests. Quick has no venv by design, so the suite
+    #    never runs here: the step comes back failed with the
+    #    "tests skipped: ... the suite never ran" label and is recorded as
+    #    it is -- visible in the steps and the job log, never silently
+    #    green (audit TDC-02). Quick still ships: its own ok rides on the
+    #    publish and the serve, not on this gate.
     if imported.ok:
         record(runtime.run_tests(src, job=job))
 
@@ -624,10 +628,17 @@ def _prune_empty(dirs: list[Path], root: Path) -> None:
 #  The whole sequence
 # ══════════════════════════════════════════════════════════════════════
 
-def build(project, output_dir, *, job=None, ask=None, repair: bool = True
-          ) -> dict:
+def build(project, output_dir, *, job=None, ask=None, repair: bool = True,
+          allow_unverified: bool = False) -> dict:
     """
-    Install, build, verify that it imports, publish, and start it.
+    Install, build, verify that it imports, prove the tests answer, publish,
+    and start it.
+
+    The generated test suite is a gate (audit TDC-02): when it never ran --
+    no venv, no generated tests, an uninstallable pytest -- the build stops
+    before publish instead of shipping a site nobody exercised.
+    `allow_unverified=True` is the explicit operator bypass: the pipeline
+    keeps going and every skipped step says "(unverified)" on its face.
 
     Steps run in order and stop at the first hard failure: `npm run build`
     after a failed `npm install` would only produce a second, more confusing
@@ -759,9 +770,22 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True
         # loop, same shared budget: the old one-shot here was the reason a
         # cascade of test failures got three files while imports got fifteen.
         if imported.ok:
-            tested = converge("tests",
-                              lambda: runtime.run_tests(src, job=job))
-            record(tested)
+            # The tests gate (audit TDC-02): a suite that never ran is not
+            # a pass. The skip shapes (no venv, no generated tests, an
+            # uninstallable pytest) name no file, so repair has nothing to
+            # converge on -- they are recorded as they are, failed unless
+            # the operator explicitly opted into shipping unverified. A
+            # suite that ran and went red is the repairable kind and goes
+            # through the same progress-driven loop as imports.
+            def _tests() -> Step:
+                return runtime.run_tests(src, job=job,
+                                         unverified_ok=allow_unverified)
+
+            probed = _tests()
+            if probed.detail.startswith(runtime.TESTS_SKIPPED):
+                record(probed)
+            else:
+                record(converge("tests", _tests))
 
         if imported.ok and all(s.ok for s in steps):
             # The audits already found these and filed them; acting on them is
@@ -814,8 +838,14 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True
                                 # Re-probe after the agent's repairs.
                                 record(runtime.smoke_probe(src, job=job))
         else:
-            _log(job, "not publishing: the backend does not import, so the "
-                      "site would answer no data")
+            blocked = next((s for s in steps if not s.ok), None)
+            if blocked is not None and blocked.name == "tests":
+                _log(job, "not publishing: the generated test suite is a "
+                          "gate and did not pass -- ship deliberately "
+                          "unverified only with allow_unverified=True")
+            else:
+                _log(job, "not publishing: the backend does not import, so "
+                          "the site would answer no data")
 
     ok = all(step.ok for step in steps)
     # Record the repair history in the program so a restart or an audit shows
