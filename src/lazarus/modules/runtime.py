@@ -417,8 +417,27 @@ def import_check(src: Path, *, job=None) -> Step:
 # hold the one build slot forever.
 TESTS_TIMEOUT = 300
 
+# Detail prefix shared by every "the suite never ran" outcome. Callers key
+# on it: repair has no file to blame here, and the unverified label only
+# ever rides on a step that carries this prefix (audit TDC-02).
+TESTS_SKIPPED = "tests skipped:"
 
-def run_tests(src: Path, *, job=None, timeout: int = TESTS_TIMEOUT) -> Step:
+
+def _never_ran(reason: str, unverified_ok: bool) -> Step:
+    """
+    The honest answer for a suite that never ran.
+
+    Fail-closed by default: a green step here is how an unverified site
+    shipped. With the caller's explicit opt-in the pipeline keeps going.
+    Either way the step says on its face that nothing was verified --
+    the label names the verification state, not the verdict.
+    """
+    detail = f"{TESTS_SKIPPED} {reason} -- the suite never ran (unverified)"
+    return Step("tests", unverified_ok, detail)
+
+
+def run_tests(src: Path, *, job=None, timeout: int = TESTS_TIMEOUT,
+              unverified_ok: bool = False) -> Step:
     """
     Run the generated project's pytest suite in its own venv.
 
@@ -433,15 +452,20 @@ def run_tests(src: Path, *, job=None, timeout: int = TESTS_TIMEOUT) -> Step:
     pytest is not guaranteed to be in the generated requirements, so it is
     installed into the project's own venv when missing. That is third-party
     code running, so it is announced in the job log like every other step.
+
+    A suite that never ran -- no venv, no generated tests, an uninstallable
+    pytest -- is not a pass (audit TDC-02): it comes back failed with the
+    TESTS_SKIPPED marker unless the caller passes `unverified_ok`, which is
+    the explicit operator bypass and labels the step "(unverified)".
     """
     src = Path(src)
     python = venv_python(src)
     if not python.is_file():
-        return Step("tests", True, "no venv, nothing to run")
+        return _never_ran("no venv", unverified_ok)
 
     tests_dir = src / "backend" / "tests"
     if not tests_dir.is_dir():
-        return Step("tests", True, "no backend/tests, nothing to run")
+        return _never_ran("no backend/tests", unverified_ok)
 
     if job is not None:
         job.step("checking pytest in the project venv")
@@ -457,8 +481,7 @@ def run_tests(src: Path, *, job=None, timeout: int = TESTS_TIMEOUT) -> Step:
              "pytest"],
             src, timeout=180, job=job)
         if code != 0:
-            return Step("tests", True,
-                        "pytest could not be installed; skipping the suite")
+            return _never_ran("pytest could not be installed", unverified_ok)
 
     if job is not None:
         job.step("running the generated project's tests")

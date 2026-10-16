@@ -282,6 +282,21 @@ def test_quick_build_does_not_reach_for_a_venv(tmp_path, no_servers):
     assert not (project.src / ".venv").exists()
 
 
+def test_quick_tests_step_is_honestly_unverified(tmp_path, no_servers):
+    """
+    Audit TDC-02, quick side: no venv in quick by design, so the generated
+    suite never runs -- the step must say so on its face, not sit green
+    with a silent no-op.
+    """
+    project = _quick_project(tmp_path)
+    result = toolchain.build(project, tmp_path / "output", job=FakeJob(),
+                             ask=None)
+    tests_step = next(s for s in result["steps"] if s["name"] == "tests")
+    assert tests_step["ok"] is False, "a never-ran suite is not a pass"
+    assert "never ran" in tests_step["detail"]
+    assert "unverified" in tests_step["detail"]
+
+
 def test_quick_build_degrades_when_the_backend_never_imports(
         tmp_path, no_servers):
     """A broken backend must not block the build: pages ship, honesty stays."""

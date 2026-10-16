@@ -109,7 +109,7 @@
 
 ### `TESTS_TIMEOUT = 300` — خط ۴۱۱ (بالا شرح داده شد)
 
-### `run_tests(src: Path, *, job=None, timeout: int = TESTS_TIMEOUT) -> Step` — خطوط ۴۱۴-۴۶۴
+### `run_tests(src: Path, *, job=None, timeout: int = TESTS_TIMEOUT, unverified_ok: bool = False) -> Step` — پس از فیکس TDC-02 (پایهٔ خطی v5.13.3: ۴۱۴-۴۶۴)
 - **منطق گام‌به‌گام:** (۱) بدون venv → `Step(True, "no venv, nothing to run")` (۴۳۰-۴۳۳)؛ (۲) بدون `backend/tests` → `Step(True, "no backend/tests, nothing to run")` (۴۳۵-۴۳۷)؛ (۳) `pytest --version` با `run_command` و timeout=60 (۴۳۹-۴۴۲)؛ (۴) نبود pytest → اعلام نصب در job با هشدار «pip install pytest runs setup code from pytest's own packages» (۴۴۴-۴۴۷) و `pip install --disable-pip-version-check pytest` با timeout=180 (۴۴۸-۴۵۱)؛ شکست نصب → `Step(True, "pytest could not be installed; skipping the suite")` (۴۵۲-۴۵۴)؛ (۵) اجرای `pytest -q --tb=short --no-header` در cwd=src با `timeout` (۴۵۶-۴۶۰)؛ (۶) rc≠۰ → `Step(False, output[-4000:])` (۴۶۱-۴۶۲)؛ موفقیت → خط آخر خروجی به‌عنوان detail: `f"pytest: {tail}"` (۴۶۳-۴۶۴).
 - **فلسفه (docstring ۴۱۶-۴۲۸):** import_check ثابت می‌کند درخت import می‌شود؛ تست‌ها ثابت می‌کنند routeها جواب می‌دهند؛ traceback سرخ نام فایل را می‌دهد که ورودی repair است («a red suite becomes a rewrite instead of a dead end»).
 
@@ -164,7 +164,8 @@
 | ۳۰۷-۳۲۱ | `_is_ours` | سیاست سخت‌گیرانه: argv ناخوانا یعنی «ما نیست» |
 | ۳۲۴-۳۴۵ | `status` | حالت از دیسک؛ پاک‌سازی رکورد دروغو؛ url نهایی |
 | ۳۴۸-۴۰۲ | کامنت + `import_check` | ارزان‌ترین بررسی واقعی: import بک‌اند در venv خودش، traceback برای repair |
-| ۴۰۵-۴۶۴ | کامنت + `TESTS_TIMEOUT` + `run_tests` | سوت پروژه با نصب خودکار pytest و tail خروجی |
+| ۴۰۵-۴۶۴ | کامنت + `TESTS_TIMEOUT`/`TESTS_SKIPPED` + `_never_ran` + `run_tests` | سوت پروژه؛ پس از TDC-02 هر «هرگز اجرا نشد» گام قرمزِ برچسب‌دار است |
+| (تست‌ها) | `tests/test_runtime_repair.py` بخش «The tests gate never lies» (۶ تست) + `tests/test_fastmode_fc.py::test_quick_tests_step_is_honestly_unverified` | fail-closed سه شکل skip + گیت publish + opt-in برچسب‌دار + quick قرمزِ غیرمسدودکننده |
 | ۴۶۷-۴۹۸ | کامنت + `smoke_probe` | GET / روی سایت واقعی؛ ۵۰۰ یعنی ready نیست |
 | ۵۰۱-۵۷۱ | کامنت + `start` | چرخهٔ کامل spawn: لانچر، پورت، توکن، log، بوت‌پول، ثبت pidfile |
 | ۵۷۴-۶۰۱ | `stop` | دو مسیر توقف (handle/pidfile) با تأیید هویت اجباری |
@@ -179,7 +180,7 @@
 2. **نشت fd log در مسیر موفق — `start`:۵۳۶ و ۵۵۹-۵۶۴.** `log = open(...)` در هر سه مسیر شکست بسته می‌شود (۵۴۶/۵۵۳/۵۶۸) اما در مسیر موفقیتِ بازگشتی در ۵۶۴ هرگز `close` نمی‌شود؛ هر start موفق یک فد باز در فرایند لازاروس می‌گذارد (تا GC/C lose تفسیری). با restartهای مکرر live_edit تجمع می‌یابد.
 3. **بلع `TypeError` واقعی در seed — قالب `_prepare`:۱۳۴-۱۴۱.** `try: entry() except TypeError: entry(app)` هر `TypeError` پرتاب‌شده از *درون* seed را هم «امضای نادرست» پنداشته با `app` دوباره صدا می‌زند؛ خطای دوم (و پیام `[serve] … did not complete`) علت اصلی را پنهان می‌کند و دیباگ seed خراب را گمراه‌کننده می‌کند.
 4. **شکستن هویت با مسیرهای دارای فاصله — `_process_identity`:۳۰۴ ↔ `_is_ours`:۳۱۷-۳۲۱.** مسیر fallback `ps` خروجی را با `.split()` (whitespace) می‌شکند؛ در پروژه‌ای با فاصله در مسیر، توکن/`serve.py` به‌عنوان المنت دقیق پیدا نمی‌شود → `_is_ours`=False → `status` «خاموش» و `stop` امتناع → سرور زنده غیرقابل‌توقف از این مسیر (مسیر /proc در لینوکس سالم است؛ پلتفرم‌های بدون /proc آسیب‌پذیرند).
-5. **`ok=True` برای skipهای ساکت — `run_tests`:۴۳۳/۴۳۷/۴۵۳-۴۵۴ و `smoke_probe`:۴۸۴.** نبود venv، نبود tests، شکست نصب pytest و «سرور روشن نیست» همه `Step(ok=True)` برمی‌گردانند؛ مصرف‌کننده (`toolchain.record`) فقط با متن detail می‌تواند «گذشت» را از «رد شد» تفکیک کند و هیچ گیت آماری روی آن نیست. تصمیمِ degrade-after-quick است ولی در مسیر استاندارد هم بی‌تمایز اعمال می‌شود.
+5. **`ok=True` برای skipهای ساکت — `run_tests` — ✅ سه شکل اول بسته‌شده با فیکس TDC-02 (PR `[RUN]`):** نبود venv / نبود backend/tests / شکست نصب pytest حالا از `_never_ran` می‌گذرند: `Step("tests", False, "tests skipped: … -- the suite never ran (unverified)")`؛ در standard گیت publish را می‌بندد و با `allow_unverified=True` (opt-in صریح اپراتور در `toolchain.build`) سبزِ برچسب‌دار می‌شود؛ در quick گام قرمز ثبت می‌شود ولی quick به مسیر خودش ادامه می‌دهد (ok نتیجهٔ quick روی publish/serve است). شکل چهارم («سرور روشن نیست» در `smoke_probe`:۴۸۴) یافتهٔ مستقلی است و خارج از این PR ماند.
 6. **`free_port`: TOCTOU و probe تک-اینترفیس — ۲۰۰-۲۰۴، ۲۲۷-۲۳۰، و `start`:۵۲۷.** کامنت خود فایل پنجرهٔ رقابت را می‌پذیرد؛ علاوه بر آن probe فقط روی `127.0.0.1` بایند می‌کند در حالی که سرور می‌تواند روی host دیگری (مثلاً `0.0.0.0` از تماس‌دهنده) گوش دهد و پورتِ ازاد در loopback روی اینترفیس دیگر اشغال باشد. همچنین `RuntimeError` اتمام بازه در `start` گارد ندارد (در web/app.py:526-526 گرفته می‌شود، در toolchain:452/791 بدون catch صریح دیده می‌شود) و می‌تواند به‌جای Step ناموفق، build را با exception بیندازد.
 7. **zombie و grace کامل — `_terminate_pid`:۶۱۶-۶۲۰ ↔ `_alive`:۲۶۹-۲۷۶.** `kill(pid,0)` برای پروسهٔ zombie هم موفق است؛ اگر سرور پس از SIGTERM zombie شود (بدون reap چون پدرِ pid-only آن لازاروس نیست)، حلقهٔ انتظار همیشه تا ۸ ثانیهٔ کامل می‌ماند و سپس SIGKILL به زombie بی‌اثر زده می‌شود — تأخیر پایدار در هر stop مسیر pidfile.
 8. **pidfile خراب → `ValueError` — `status`:۳۳۶-۳۳۷ (و `stop`:۵۹۳-۵۹۵).** `int(recorded.get("pid") or 0)` روی رشتهٔ غیرعددی (دستکاری/خرابی دستی JSON) استثنای `ValueError` می‌دهد که گرفته نمی‌شود؛ در حالی که `projects.read_json` خرابی JSON را با default پوشش می‌دهد، محتوای با تیپ غلط را نه.
