@@ -245,6 +245,38 @@ _AUTH_WORDS = [
     "register", "ورود کاربر", "احراز هویت", "ثبت نام", "ثبت‌نام", "حساب کاربری",
 ]
 
+# PB-09: a scope hit whose local context denies the feature is a denial,
+# not a contradiction. The window is deliberately small -- a negation two
+# sentences back does not govern a fresh mention -- and the cues are the
+# plain ones both languages use for "this feature is absent here".
+_NEGATION_CUES = (
+    "no ", "not ", "never ", "without ", "none ", "n't ", "n't,",
+    "excluded", "excluding", "out of scope", "avoid", "abstain",
+    "بدون ", "نباید ", "فاقد ", "به‌جز ", "به جز ", "جز ",
+)
+_NEGATION_WINDOW = 40  # chars of context before the hit that may negate it
+
+
+def _negation_cancels(text: str, hit_start: int) -> bool:
+    """True when the local window before `hit_start` negates the phrase."""
+    window = text[max(0, hit_start - _NEGATION_WINDOW):hit_start].lower()
+    return any(cue in window for cue in _NEGATION_CUES)
+
+
+def _denial_hit(text: str, needles: list[str]) -> str | None:
+    """The first POSITIVE mention of any needle -- negated mentions skip."""
+    low = text.lower()
+    for needle in needles:
+        start = 0
+        while True:
+            index = low.find(needle.lower(), start)
+            if index < 0:
+                break
+            if not _negation_cancels(text, index):
+                return needle
+            start = index + 1
+    return None
+
 
 def gate_answer(section: str, item: dict, brief: dict) -> list[str]:
     """Return a list of concrete problems with one answer. Empty means clean."""
@@ -280,9 +312,10 @@ def gate_answer(section: str, item: dict, brief: dict) -> list[str]:
                 f"written in the wrong language (expected {brief.get('content_language')})"
             )
 
-    # Scope contradictions against the binding brief.
+    # Scope contradictions against the binding brief. (PB-09: the matcher
+    # is negation-aware -- "no payments" is a denial, not a mention.)
     if brief.get("has_payments") is False:
-        hit = contains(answer, _PAYMENT_WORDS)
+        hit = _denial_hit(answer, _PAYMENT_WORDS)
         if hit:
             issues.append(
                 f"mentions payments ('{hit}') but the brief says this project has none"
@@ -294,7 +327,7 @@ def gate_answer(section: str, item: dict, brief: dict) -> list[str]:
                 f"declares e-commerce out of scope ('{hit}') but the brief includes payments"
             )
     if brief.get("has_user_accounts") is False and qid in ("sec1", "sec2"):
-        hit = contains(answer, _AUTH_WORDS)
+        hit = _denial_hit(answer, _AUTH_WORDS)
         if hit and "admin" not in answer.lower() and "مدیر" not in answer:
             issues.append(
                 f"describes end-user accounts ('{hit}') but the brief has none"
@@ -648,7 +681,10 @@ def cross_check(data: dict) -> list[dict]:
                 canonical = _canonical_db(candidate)
                 if canonical == declared:
                     continue
-                if re.search(rf"\b{re.escape(candidate)}\b", answer, re.I):
+                match = re.search(rf"\b{re.escape(candidate)}\b", answer, re.I)
+                if match and not _negation_cancels(answer, match.start()):
+                    # PB-09: "does not use MySQL" is a denial of the second
+                    # datastore, not a mention of one.
                     contradictions.append(
                         {
                             "ids": [item["id"], "ts3"],

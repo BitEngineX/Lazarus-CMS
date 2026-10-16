@@ -107,9 +107,19 @@ def test_declaring_ecommerce_out_against_a_paid_brief_is_flagged():
     assert any("e-commerce" in i for i in issues)
 
 
-def test_end_user_accounts_against_an_accountless_brief_are_flagged():
+def test_a_denial_of_end_user_accounts_is_not_flagged():
+    # PB-09: "keeps no end-user accounts" is the brief's own demand echoed
+    # back -- the old matcher read the denial as a feature and rejected it.
     answer = ("The service keeps no end-user accounts; visitors browse "
               "anonymously and no credentials are stored at any point.")
+    brief = {"has_user_accounts": False}
+    issues = gate("security", "sec1", answer, brief)
+    assert issues == [], issues
+
+
+def test_end_user_accounts_against_an_accountless_brief_are_flagged():
+    answer = ("Visitors create an account and login with email and "
+              "password; the profile stores their drafts between sessions.")
     brief = {"has_user_accounts": False}
     issues = gate("security", "sec1", answer, brief)
     assert any("accounts" in i for i in issues)
