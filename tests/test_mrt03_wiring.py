@@ -95,3 +95,26 @@ def test_preexec_for_is_safe_without_fork(monkeypatch):
     import os
     monkeypatch.delattr(os, "fork", raising=False)
     assert sandbox.preexec_for(SandboxPolicy()) is None
+
+
+def test_import_check_child_is_sandboxed(tmp_path, monkeypatch):
+    """RUN review amendment: the import smoke test runs generated code, so
+    its child inherits the SAME scrubbed env -- a credential in the parent
+    cannot ride into the import probe anymore."""
+    import os
+
+    backend = tmp_path / "backend"
+    backend.mkdir()
+    (backend / "app.py").write_text(
+        "import os, sys\n"
+        "print('LEAK' if 'LAZARUS_IMPORT_PROBE_KEY' in os.environ "
+        "else 'CLEAN')\n"
+        "sys.exit(3)\n",
+        encoding="utf-8")
+
+    monkeypatch.setenv("LAZARUS_IMPORT_PROBE_KEY", "hunter2")
+    step = runtime.import_check(tmp_path)
+    assert not step.ok
+    assert "LEAK" not in step.detail, \
+        f"the credential leaked into the import probe: {step.detail!r}"
+    assert "CLEAN" in step.detail

@@ -52,7 +52,7 @@ from ..engine import sandbox
 from ..engine.profiles import LAUNCHER_FILE
 from ..engine.sandbox import SandboxPolicy
 from . import projects
-from .toolchain import INSTALL_POLICY, Step, run_command, venv_python
+from .toolchain import BUILD_POLICY, INSTALL_POLICY, Step, run_command, venv_python
 
 # MRT-03 (slice 2): the generated site's server must stay REACHABLE -- the
 # parent's smoke check connects to its loopback listener -- so it runs with
@@ -400,11 +400,17 @@ def import_check(src: Path, *, job=None) -> Step:
         "print('import ok')\n"
     ) % str(src)
 
+    # MRT-03 (slice 2, RUN review amendment): importing the generated app is
+    # generated-code execution too -- the same class the funnel covers. The
+    # probe gets the scrubbed env and rlimits (BUILD_POLICY: no legitimate
+    # egress from an import) exactly like every other child above.
     try:
         finished = subprocess.run(
             [interpreter, "-c", probe], cwd=str(src), capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=120,
-            stdin=subprocess.DEVNULL, shell=False)
+            stdin=subprocess.DEVNULL, shell=False,
+            env=sandbox.child_env(BUILD_POLICY),
+            preexec_fn=sandbox.preexec_for(BUILD_POLICY))
     except (OSError, subprocess.SubprocessError) as exc:
         return Step("import", False, str(exc))
 
