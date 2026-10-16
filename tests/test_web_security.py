@@ -10,7 +10,7 @@ Locks:
   2. the session cookie ships HttpOnly + SameSite=Lax on the wire
   3. the 11th chat message inside the burst window is 429
   4. the active API key never travels to an attacker-chosen URL
-     (xfail until T1.2 / issue #8 lands the fix -- see that test)
+     (live since WEBCLI-01 landed: the route refuses before any HTTP call)
 
 Coverage: /api/save-depth /api/stats /api/fetch-models /api/remove-model
 /api/save-username -- happy path, one rejection each, and 401 for anonymous.
@@ -93,16 +93,11 @@ def test_chat_11th_message_inside_window_is_429(auth_client):
 
 
 # ===== lock 4: the active key must not leave for a chosen URL =====
-# C1-2 (issue #8, T1.2 / agent D) fixes /api/test-model so the active key is
-# never forwarded to a caller-supplied URL. Until that fix merges, the honest
-# state of the suite is "this lock fails": non-strict xfail keeps CI green,
-# shows up as XPASS the moment T1.2 lands, and D removes the marker in that
-# same PR -- the lock is live from then on.
+# WEBCLI-01 (PR #22) closed the exfil path: a key the server vouches for
+# never travels to a URL the page supplies, so this lock runs as a normal
+# test from now on. The xfail marker from the TDC-01 finding is gone; team
+# QA still owns the CI-level "XPASS = failure" policy on top.
 
-@pytest.mark.xfail(
-    reason="C1-2 / issue #8 (T1.2): test-model currently forwards the active "
-           "key to any caller-supplied URL. Lock activates when T1.2 merges.",
-    strict=False)
 def test_active_key_never_sent_to_attacker_url(auth_client, app_ctx, monkeypatch):
     _, cfg, _ = app_ctx
     cfg.data["api"].update(url="https://ok.example/v1", key="sk-active-secret",
@@ -111,7 +106,7 @@ def test_active_key_never_sent_to_attacker_url(auth_client, app_ctx, monkeypatch
 
     seen = {}
 
-    def fake_post(url, headers=None, json=None, timeout=None):
+    def fake_post(url, headers=None, json=None, **kw):
         seen["url"] = url
         seen["auth"] = (headers or {}).get("Authorization")
         return _FakeResponse({"choices": [{"message": {"content": "ok"}}]})
@@ -147,12 +142,13 @@ def test_stats_returns_counters_dict(auth_client):
 def test_fetch_models_lists_sorted_nonempty_ids(auth_client, monkeypatch):
     seen = {}
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, **kw):
         seen["url"] = url
         seen["auth"] = (headers or {}).get("Authorization")
         return _FakeResponse({"data": [{"id": "model-b"}, {"id": ""},
                                        {"id": "model-a"}]})
 
+    monkeypatch.setattr(web_app, "_host_resolves_public", lambda host: True)
     monkeypatch.setattr(web_app.requests, "get", fake_get)
     r = _post_json(auth_client, "/api/fetch-models",
                    {"api_url": "https://prov.example/v1", "api_key": "sk-x"})
