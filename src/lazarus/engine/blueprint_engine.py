@@ -52,6 +52,7 @@ orchestration itself -- build_blueprint and its reporter -- stays here.
 
 from __future__ import annotations
 
+import hashlib
 import json  # noqa: F401  (surface contract)
 import os  # noqa: F401
 import re  # noqa: F401
@@ -165,6 +166,38 @@ STAGE_COUNT = 10
 QUICK_STAGE_COUNT = 4
 
 
+def proposal_fingerprint(proposal: dict) -> str:
+    """
+    A versioned fingerprint of what a blueprint would be built FROM.
+
+    PB-03: resume used to compare only the project name, so a revised
+    proposal that kept the name (add payments, change a feature -- the
+    normal apply_change outcome) happily resumed a blueprint built from
+    the previous text and spent the rest of the run on a stale design.
+    The fingerprint is canonical (sorted keys, normalised answers) and
+    versioned, so a future schema change can rotate it deliberately.
+    """
+    brief = proposal.get("project_brief") or {}
+    answers: dict[str, str] = {}
+    sections = proposal.get("project_proposal")
+    if isinstance(sections, dict):
+        for items in sections.values():
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if isinstance(item, dict) and item.get("id"):
+                    answers[str(item["id"])] = str(item.get("answer") or "")
+    payload = {
+        "fp_version": 1,
+        "brief": {str(k): brief.get(k)
+                  for k in sorted(brief, key=str) if k != "assumptions"},
+        "answers": {k: answers[k] for k in sorted(answers)},
+    }
+    blob = json.dumps(payload, sort_keys=True, ensure_ascii=False,
+                      default=str)
+    return "fp1:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
 def build_blueprint(
     proposal: dict,
     *,
@@ -202,10 +235,24 @@ def build_blueprint(
         say("  ! this proposal has no project_brief - deriving everything from the answers")
 
     # Resuming onto a blueprint built from a different project would silently
-    # blend two designs together.
+    # blend two designs together; so would resuming onto one built from an
+    # older text of the SAME project (PB-03): the fingerprint of the brief
+    # and the confirmed answers is stored with the checkpoint and compared
+    # here. A checkpoint from before fingerprints existed falls back to the
+    # name check only, and carries its fingerprint from its next save on.
+    fingerprint = proposal_fingerprint(proposal)
     previous = (data.get("source") or {}).get("project_name")
-    if previous and data["progress"]["completed"] and previous != name:
-        say(f'  ! existing blueprint is for "{previous}", not "{name}" - starting fresh')
+    previous_fp = (data.get("source") or {}).get("fingerprint")
+    stale = previous and data["progress"]["completed"] and (
+        previous != name
+        or (previous_fp is not None and previous_fp != fingerprint))
+    if stale:
+        if previous != name:
+            say(f'  ! existing blueprint is for "{previous}", not "{name}" '
+                f"- starting fresh")
+        else:
+            say("  ! the proposal changed since this blueprint was started "
+                "(same name) - starting fresh so the design matches it")
         data = blank_blueprint()
 
     data["source"] = {
@@ -213,6 +260,7 @@ def build_blueprint(
         "project_name": name,
         "project_type": brief.get("project_type"),
         "proposal_score": (proposal.get("audit") or {}).get("status"),
+        "fingerprint": fingerprint,
         "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 

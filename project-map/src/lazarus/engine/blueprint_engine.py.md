@@ -150,3 +150,8 @@
 > نویسنده: عامل STATE (تیم بیرونی ۲) · PR: agent/state/pb01-stop-propagation
 
 هر هفت فراخوانی `_run_units()` در `build_blueprint()` (مراحل inventory/classes/methods/tables/ui/api/usecases، خطوط ~318-408) اکنون `should_stop=should_stop` را keywordی می‌دهند — پیش از فیکس، callback لغو که session به engine می‌داد در مراحل batch به driver نمی‌رسید و پس از stop همهٔ unitهای صف‌شده شروع می‌شدند (پروب ممیزی: units_started=10). همراه آن، `_run_units` (blueprint_units.py) پنجرهٔ submission را به MAX_WORKERS محدود کرد: submit بعدی فقط پس از complete شدن یکی، و چک stop روی هر submit — حتی در صورت رگرسیون آینده، شعاع آسیب یک موج است نه کل صف. آزمون رگرسیون: tests/test_stop_propagation.py (۱۰ unit، دو worker، توقف پس از موج اول → صفر call برای صف باقی‌مانده).
+## به‌روزرسانی STATE — PB-03: اثر انگشت نسخه‌دار proposal در resume (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb03-resume-fingerprint
+
+تابع تازهٔ `proposal_fingerprint(proposal)` — هش canonical نسخه‌دار (`fp1:` + sha256 ترانهاده‌شده) از brief (بدون `assumptions`) و پاسخ‌های تأییدشده (id→answer از project_proposal). `build_blueprint` آن را در `data["source"]["fingerprint"]` ذخیره می‌کند و هنگام resume علاوه بر نام مقایسه می‌کند: mismatch (هم‌نام اما متن تغییرکرده) → fresh reset با پیام صادقانه. checkpointهای بی‌اثرانگشتِ قدیمی به چک نام برمی‌گردند و از save بعدی اثر انگشت می‌گیرند (سازگاری رو به جلو). quick_blueprint همیشه fresh است و تغییر نکرده است.
