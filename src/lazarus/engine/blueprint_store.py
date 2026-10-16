@@ -82,7 +82,14 @@ def load_blueprint(path: str = BLUEPRINT_PATH) -> dict:
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         return blank_blueprint()
 
-    if not isinstance(data, dict) or "progress" not in data:
+    # PB-05: JSON that parses but has the wrong shape used to die here --
+    # `progress: []` reached setdefault (AttributeError) and took the CLI,
+    # resume and the CMS path down with it. A container-level corruption
+    # gets the same forensic `.broken` copy the syntactic case deserves
+    # and falls back to the blank template; wrong-typed scalars inside a
+    # sane container self-heal below instead of crashing later.
+    if not isinstance(data, dict) or not isinstance(data.get("progress"), dict):
+        _keep_broken_copy(path)
         return blank_blueprint()
 
     # Fill in anything a newer schema added, so an old checkpoint still loads.
@@ -90,9 +97,17 @@ def load_blueprint(path: str = BLUEPRINT_PATH) -> dict:
     for key, value in template.items():
         data.setdefault(key, value)
     progress = data["progress"]
-    progress.setdefault("completed", [])
-    progress.setdefault("failed", {})
-    progress.setdefault("calls_used", 0)
+    completed = progress.get("completed")
+    progress["completed"] = completed if isinstance(completed, list) else []
+    failed = progress.get("failed")
+    progress["failed"] = failed if isinstance(failed, dict) else {}
+    calls_used = progress.get("calls_used", 0)
+    if not isinstance(calls_used, int) or isinstance(calls_used, bool):
+        try:
+            calls_used = int(calls_used)
+        except (TypeError, ValueError):
+            calls_used = 0
+        progress["calls_used"] = calls_used
 
     # Checkpoints written by older code counted rate-limit refusals against the
     # unit, which permanently wrote off units that were merely waiting on the
@@ -110,6 +125,19 @@ def load_blueprint(path: str = BLUEPRINT_PATH) -> dict:
 def save_blueprint(data: dict, path: str = BLUEPRINT_PATH) -> None:
     data["progress"]["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False))
+
+
+def _keep_broken_copy(path: str) -> None:
+    """A schema-corrupt checkpoint is still the run's history until proven
+    otherwise -- keep the bytes readable beside the live file (PB-05), the
+    way proposal_engine treats an unparseable proposal."""
+    try:
+        with open(path, "r", encoding="utf-8") as src:
+            text = src.read()
+        with open(path + ".broken", "w", encoding="utf-8") as dst:
+            dst.write(text)
+    except OSError:
+        pass
 
 
 

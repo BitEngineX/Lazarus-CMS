@@ -420,3 +420,11 @@
 - `lib.contains` / `lib.PLACEHOLDERS` — گیت‌ها و پاک‌سازی out_of_scope (۲۵۴، ۲۷۸، ۲۸۴، ۲۹۰، ۴۴۸، ۱۳۰۰).
 - `.intake.detect_language` — فقط در مسیر fallback quick (۱۱۰۶).
 - مصرف‌کنندهٔ فیزیکی خروجی: `proposal.json` و `proposal.md` در workspace پروژه (`paths.workspace()`).
+
+---
+
+## به‌روزرسانی STATE — PB-05: گیت ساختاری load_proposal (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb05-loader-gates
+
+شرط load_proposal از «وجود کلید project_proposal» به «project_proposal باید dict باشد» سخت‌گیرانه شد؛ `{"project_proposal": []}` که قبلاً در حلقهٔ ارتقای schema با AttributeError می‌مرد، اکنون مثل JSON خراب قرنطینهٔ `.broken` می‌شود و blank template برمی‌گردد. مسیر syntax-خراب (`_keep_broken_copy`) دست‌نخورده است.

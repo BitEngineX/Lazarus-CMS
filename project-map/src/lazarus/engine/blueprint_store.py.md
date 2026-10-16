@@ -238,3 +238,11 @@ Docstring ماژول (خطوط ۱–۸) قرارداد را صریح می‌کن
 - `tests/test_blueprint_quick.py:262` — `shared.take()` روی Budget مشترک.
 
 **این فایل چه چیزهایی را مصرف می‌کند:** `paths.artifact`/`paths.template` (مسیرهای workspace) و `lib.atomic_write` (نوشتن اتمی، `lib.py:578-592`)؛ فایل دادهٔ `src/lazarus/engine/json/blueprint_blank.json` (از طریق `BLANK_PATH`).
+
+---
+
+## به‌روزرسانی STATE — PB-05: گیت ساختاری load_blueprint (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb05-loader-gates
+
+`load_blueprint()` پیش از هر `.get`/`.setdefault` گیت ساختاری دارد: ریشهٔ غیر-dict یا `progress` غیر-dict → کپی forensic `<path>.broken` (متد تازهٔ `_keep_broken_copy`) + بازگشت به blank template (قبلاً `{"progress": []}` با AttributeError کل CLI/resume/CMS را می‌انداخت). اسکالرهای داخل progress خودشafe می‌شوند: `completed` باید لیست باشد وگرنه `[]`، `failed` باید dict باشد وگرنه `{}`، `calls_used` int‌پذیر وگرنه 0 (bool هم رد می‌شود). artifact سالم دست‌نخورده load می‌شود و `.broken` نمی‌سازد.
