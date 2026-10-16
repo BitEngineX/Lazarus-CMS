@@ -16,7 +16,7 @@
 
 ## ۲) جایگاه در معماری
 
-این ماژول آخرین گامِ «اثبات» در build استاندارد است: بعد از publish، `runtime.start` و `runtime.smoke_probe`، اگر repair فعال و `ask` موجود باشد، `toolchain.build` آن را صدا می‌زند (`toolchain.py:798-815`) تا «the build succeeded» را به «the site actually works» تبدیل کند. در مود quick نیز با پوشش `_run_runtime_agent_quick` (`toolchain.py:303-354`) و سقف ۴ کال/۲۴۰ ثانیه (مطابق `engine/lib.py:657` با کلید `"runtime_agent": (4, 240)`) به‌صورت «هرگز بیلد را بلاک نمی‌کند» اجرا می‌شود. مالکیت این فایل: ثابت‌های حلقه (`MAX_ROUNDS=8`، `RESERVE=12`)، state global سایت تحت تست (`_site_url`/`_site_process`)، استخراج traceback از صفحهٔ خطا (`_extract_traceback`) و پرامپت و نوشتن مستقیم ترمیم runtime (`_repair_file`). برای بازنویسی، هم از `Repair` کلاسِ `repair.py` استفاده می‌کند (خط ۱۱۲) و هم یک مسیر موازیِ دست‌ساز دارد (`_repair_file` خط ۱۵۷) — دوگانگی‌ای که بخش ۷ به آن می‌پردازد. سقف واقعی کال‌ها در اجرای quick از طریق `budget.StageBudget.wrap_ask` تزریق می‌شود، نه از داخل این ماژول.
+این ماژول آخرین گامِ «اثبات» در build استاندارد است: بعد از publish، `runtime.start` و `runtime.smoke_probe`، اگر repair فعال و `ask` موجود باشد، `toolchain.build` آن را صدا می‌زند (`toolchain.py:798-832` پس از فیکس MRT-01) تا «the build succeeded» را به «the site actually works» تبدیل کند. در مود quick نیز با پوشش `_run_runtime_agent_quick` (`toolchain.py:303-354`) و سقف ۴ کال/۲۴۰ ثانیه (مطابق `engine/lib.py:657` با کلید `"runtime_agent": (4, 240)`) به‌صورت «هرگز بیلد را بلاک نمی‌کند» اجرا می‌شود. مالکیت این فایل: ثابت‌های حلقه (`MAX_ROUNDS=8`، `RESERVE=12`)، state global سایت تحت تست (`_site_url`/`_site_process`)، استخراج traceback از صفحهٔ خطا (`_extract_traceback`) و پرامپت و نوشتن مستقیم ترمیم runtime (`_repair_file`). برای بازنویسی، هم از `Repair` کلاسِ `repair.py` استفاده می‌کند (خط ۱۱۲) و هم یک مسیر موازیِ دست‌ساز دارد (`_repair_file` خط ۱۵۷) — دوگانگی‌ای که بخش ۷ به آن می‌پردازد. سقف واقعی کال‌ها در اجرای quick از طریق `budget.StageBudget.wrap_ask` تزریق می‌شود، نه از داخل این ماژول.
 
 ## ۳) وابستگی‌ها
 
@@ -64,12 +64,13 @@ GET یک مسیر؛ خروجی `(status_code, body)`؛ **خطای شبکه = sta
 **`_collect_endpoints() -> list[str]`** (خط ۸۹–۹۹)
 لیست ثابت شش مسیر: `/`، `/admin`، `/admin/login`، `/api/posts`، `/api/categories`، `/api/comments`. docstring می‌گوید «Grows with the blueprint» اما بدنه **هیچ رشدی از blueprint ندارد** — لیست هاردکد است (بخش ۷). ورودی ندارد؛ خروجی لیست تازه.
 
-**`run(project_src: Path, ask, *, job=None) -> dict`** (خط ۱۰۲–۱۵۴)
-حلقهٔ اصلی. ورودی: `project_src` = ریشهٔ src پروژه (toolchain خط ۸۰۴: `Path(project.src)`)؛ `ask` = کانال مدل (در quick: `capped_ask` سقف‌دار)؛ `job` برای `job.stopping`. خروجی (قرارداد خط ۱۰۶): `{"ok": bool, "rounds": int, "fixed": [str], "errors": [str]}` (و در حالت زودهنگام یک کلید `"reason"` اضافه). منطق گام‌به‌گام:
-1. `_site_url` خالی → `{"ok": True, "rounds": 0, "fixed": [], "errors": [], "reason": "no site URL registered"}` — ناکاربُردی به‌جای خطا.
-2. `fixer = Repair(project_src.parent.parent, ask=ask, job=job)` — **نکتهٔ بحرانی**: `Repair.__init__` روی آرگومان `project.src` را می‌خواند (`repair.py:131-132`)؛ اینجا یک `Path` پاس می‌شود که صفت `src` ندارد → `AttributeError`؛ ضمناً `.parent.parent` از `<root>/src` به والدِ `<root>` می‌رسد (ریشهٔ projects) که حتی اگر می‌گذشت، ریشهٔ اشتباه است (بخش ۷، یافتهٔ ۱).
-3. `fixed` و `errors` خالی.
-4. حلقهٔ `round_num = 1..MAX_ROUNDS`:
+**`run(project, ask, *, job=None, max_rounds: int | None = None) -> dict`** — قرارداد typed پس از فیکس MRT-01؛ سقف دورِ اختیاری پس از فیکس MRT-09 (quick مقدار ۲ را پاس می‌دهد؛ پیش‌فرض MAX_ROUNDS؛ خروجی نهایی هم `rounds` واقعی را می‌دهد نه همیشه ۸) (قبلاً `run(project_src: Path, ...)` در خط ۱۰۲–۱۵۴ نسخهٔ v5.13.3)
+حلقهٔ اصلی. ورودی: `project` = همان شیء پروژه‌ای که `toolchain.build` در دست دارد — هر چیزی با `.src` و `.program_path` (شکل `projects.Project`)؛ `ask` = کانال مدل (در quick: `capped_ask` سقف‌دار)؛ `job` برای `job.stopping`. خروجی (قرارداد خط ۱۰۶): `{"ok": bool, "rounds": int, "fixed": [str], "errors": [str]}` (و در حالت زودهنگام یک کلید `"reason"` اضافه). منطق گام‌به‌گام:
+1. اعتبارسنجی مرزی (پیش از هر چیز، حتی پیش از گیت `_site_url`): `getattr(project, "src", None)` خالی یا نبودن `.program_path` → `TypeError` خوانا با توضیح قرارداد — ورودیِ غلط (مثل Path خامِ wiring قدیمی) دیگر به `AttributeError` سه-فریم-داخل-Repair تبدیل نمی‌شود.
+2. `project_src = Path(project.src)`.
+3. `_site_url` خالی → `{"ok": True, "rounds": 0, "fixed": [], "errors": [], "reason": "no site URL registered"}` — ناکاربُردی به‌جای خطا.
+4. `fixer = Repair(project, ask=ask, job=job)` — شیء Project مستقیم؛ قدیمی‌تر `Repair(project_src.parent.parent, ...)` بود که هم `AttributeError` می‌داد و هم به ریشهٔ projects می‌رسید (MRT-01، بسته‌شده).
+5. ادامهٔ حلقهٔ `round_num = 1..MAX_ROUNDS` (بدون تغییر نسبت به v5.13.3):
    - `job.stopping` → break (احترام به توقف).
    - `fixer.calls_left <= 0` → `"repair budget exhausted"` در errors و break (تنها مصرف‌کنندهٔ عملی بودجه — و همان که RESERVE را بی‌اثر می‌کند).
    - پروب: برای هر endpoint در `_collect_endpoints()`: `_get(path)`؛ شکست = `status >= 500 or status == 0` → `failures.append((path, status, _extract_traceback(body) or f"HTTP {status}"))`. یعنی 4xx شکست نیست.
@@ -121,7 +122,7 @@ Side effects: نوشتن فایل؛ بدون ثبت لاگ/step؛ بدون ذخ�
 
 ## ۷) بازبینی سخت‌گیرانه
 
-1. **runtime_agent.py:113 — `Repair(project_src.parent.parent)` دو خطا در یک خط:** (الف) `Repair.__init__` روی ورودی `project.src` را می‌خواند (`repair.py:131-132`)؛ اینجا یک `Path` پاس می‌شود → `AttributeError: 'PosixPath' object has no attribute 'src'` در **اولین اجرای واقعی** با سایت ثبت‌شده؛ (ب) حتی با فرض پذیرش، `.parent.parent` از `<root>/src` به «ریشهٔ projects» می‌رسد نه به ریشهٔ پروژه. این کرش در `toolchain.py:804` گرفته نمی‌شود (بدون try) و build استانداردِ پس از publish را می‌اندازد. هیچ تستی در `tests/` به runtime_agent ارجاع ندارد (Grep: صفر) — پوشش‌نشدن این مسیر دقیقاً همین را توضیح می‌دهد. **حالت صحیح: `Repair(project, ask=..., job=...)` با شیء Project.**
+1. **runtime_agent.py:113 — `Repair(project_src.parent.parent)` دو خطا در یک خط — ✅ بسته‌شده با فیکس MRT-01 (PR `[RUN]`):** قرارداد typed یک‌دست شد؛ `run(project, ...)` شیء Project می‌گیرد، در مرز `TypeError` خوانا می‌دهد و `Repair(project)` مستقیم می‌سازد. wiring استاندارد در toolchain حالا `project` پاس می‌دهد و فاز agent داخل try/except است: هر کرش غیرمنتظره به‌صورت `repairs["runtime_agent"] = {"ok": False, "reason": "runtime agent crashed: ..."}` ثبت و در لاگ job می‌نشیند و مسیر نصب تا `LIVE` ادامه می‌یابد. تست‌های بازتولیدکننده: `tests/test_runtime_repair.py::test_runtime_agent_contract_takes_the_project_object`، `::test_runtime_agent_contract_rejects_a_bare_path_legibly`، `::test_standard_install_reaches_live_with_the_runtime_agent` (E2E با سرور Flask واقعی تا نشست LIVE).
 2. **runtime_agent.py:216 + 151 — حلقه «ری‌استارت» ندارد و premise حلقه برقرار نیست:** با `_site_process=None` (وضعیت wiring استاندارد، چون `toolchain.py:803` فقط url می‌دهد) `_restart_site` no-op است و Flaskِ در حال اجرا کد بازنویسی‌شده را نمی‌بیند (بدون auto-reloader — رفتار اپ تولیدی: نامشخص)؛ با process ثبت‌شده، terminate/kill سایت را **برای همیشه** پایین می‌آورد و هیچ‌کس آن را بالا نمی‌آورد → همهٔ دورهای بعدی `_get` → `(0, "")` → failures ساختگی `HTTP 0` → `_find_file_in_traceback("HTTP 0")` → None → بدون فیکس تا اتمام ۸ دور. یعنی «فیکس → ری‌استارت → تست دوباره» ی docstring (خط ۵–۸) در هر دو شاخه تحقق ندارد.
 3. **runtime_agent.py:328-349 ↔ 102 — wiringِ quick هرگز عامل را اجرا نمی‌کند:** `_run_runtime_agent_quick` فقط kwargs از فهرست `("max_rounds","rounds","ask","job","project","src")` می‌سازد (`toolchain.py:337-343`)، ولی امضای `run(project_src, ask, *, job=None)` آرگومان موضعیِ الزامی `project_src` دارد که در فهرست نیست → `entry(**kwargs)` همیشه `TypeError` → گرفته‌شده در `toolchain.py:350` → `degrade` با `Step(ok=True)`؛ در کنار آن `install_site` در مسیر quick اصلاً صدا زده نمی‌شود (تنها `toolchain.py:803`)، پس حتی بدون TypeError هم `_site_url` خالی و زودبرگشت «no site URL registered» بود. نتیجه: در quick این گام همیشه no-opِ سبز است.
 4. **runtime_agent.py:29 — `RESERVE` کد مردهٔ نام‌دار:** هیچ مصرف‌کننده‌ای در `src/` و `tests/` ندارد (Grep)؛ کامنتش («رزرو توسط Repair اعمال می‌شود») نادرست است — Repair چیزی از این ثابت نمی‌داند؛ بودجهٔ نمونهٔ Repair ساخته‌شده در خط ۱۱۳ از پیش‌فرض `MAX_FIX_CALLS=15` می‌آید و **مستقل از بودجهٔ fixer خود build** است، پس مجموع کال‌های ترمیمِ build + عامل می‌تواند از سقف واحد عبور کند (دو حساب مستقل).
@@ -138,17 +139,18 @@ Side effects: نوشتن فایل؛ بدون ثبت لاگ/step؛ بدون ذخ�
 
 ## ۸) اتصال‌ها
 
-**چه کسانی این فایل را مصرف می‌کنند** (Grep در `src/` و `tests/`):
+**چه کسانی این فایل را مصرف می‌کنند** (Grep در `src/` و `tests/`) — به‌روزرسانی پس از فیکس MRT-01:
+- `tests/test_runtime_repair.py` — بخش «The Runtime Agent contract»: سه تست جدید قرارداد agent (شیء Project، ردِ Path خام با TypeError، E2E start→LIVE با سرور Flask واقعی).
 - `src/lazarus/modules/toolchain.py:303-354` — `_run_runtime_agent_quick`: import موضعی با try/ImportError (۳۱۹–۳۲۳)، کشف entry از `("run","verify_and_fix","ensure_site","main")` (۳۲۸–۳۳۰)، `StageBudget("runtime_agent", QUICK_AGENT_MAX_CALLS, QUICK_AGENT_MAX_SECONDS)` و `capped_ask = stage.wrap_ask(ask)` (۳۲۵–۳۲۷)، تطبیق امضا با `inspect.signature` (۳۳۴–۳۴۵)، اجرای هرگز-بلاک‌کننده (۳۴۸–۳۵۴).
 - `src/lazarus/modules/toolchain.py:457` — فراخوانی quick پس از smoke: `record(_run_runtime_agent_quick(project, ask=ask, job=job))`.
-- `src/lazarus/modules/toolchain.py:798-815` — wiring استاندارد: شرط `repair and fixer is not None and ask is not None`؛ `_state = _rt.status(src)`؛ `install_site(_state["url"])` اگر running (۸۰۳)؛ `agent = runtime_agent.run(src, ask, job=job)` (۸۰۴)؛ ثبت `repairs["runtime_agent"] = {"ok", "fixed", "reason": "; ".join(errors)[:500]}` (۸۰۶–۸۱۰)؛ پس از فیکس: `runtime.smoke_probe` دوباره (۸۱۵).
+- `src/lazarus/modules/toolchain.py:798-832` — wiring استاندارد (پس از فیکس MRT-01): شرط `repair and fixer is not None and ask is not None`؛ `_state = _rt.status(src)`؛ `install_site(_state["url"])` اگر running؛ `agent = runtime_agent.run(project, ask, job=job)` داخل try/except — کرش ← ثبت صادقانهٔ `repairs["runtime_agent"] = {"ok": False, "reason": "runtime agent crashed: ..."}` + لاگ، بدون شکستن مسیر تا LIVE؛ در موفقیت ثبت `{ok, fixed, reason: "; ".join(errors)[:500]}`؛ پس از فیکس: `runtime.smoke_probe` دوباره.
 - `src/lazarus/engine/lib.py:657` — `"runtime_agent": (4, 240)` در QUICK_STAGE_LIMITS (سقف quick).
 - `tests/test_quick_mode.py:102` — `assert limits["runtime_agent"] == (4, 240)` (تنها اشارهٔ تستی — سقف بودجه، نه رفتار ماژول).
 - مستندات/پرامپت‌ها: `docs/fast-mode-spec.md:54,57` (کارت T0 و FC)، `prompts/agent-A-fastmode.md:20` ( provenance کد مالک: ۲۱۶ خط، MAX_ROUNDS=8، RESERVE=12)، `prompts/agent-C-fastmode.md:29` («runtime agent سقف‌دار در quick»).
-- **هیچ تستی رفتار این ماژول را پوشش نمی‌دهد** (Grep `runtime_agent|install_site|_restart_site` در `tests/`: فقط `test_quick_mode.py:102`).
+- **پوشش تست پس از فیکس MRT-01:** سه تست در `tests/test_runtime_repair.py` (بخش «The Runtime Agent contract») رفتار `run` و wiring استاندارد را می‌پوشانند؛ سقف quick همچنان فقط در `test_quick_mode.py:102`.
 - پروانهٔ منبع: سند T0 این فایل را «کد مالک بیرون از تیم» می‌نامد (`project-map/prompts/agent-A-fastmode.md.md:28`).
 
 **این فایل چه چیزهایی را مصرف می‌کند** (باز):
-- `modules.repair.Repair` (۱۱۲) — با یک فراخوانیِ ناسازگار با امضای آن (بخش ۷، یافتهٔ ۱).
+- `modules.repair.Repair` (پس از فیکس MRT-01: با شیء Project مستقیم و سازگار؛ قبلاً ناسازگار با امضای آن بود — بخش ۷، یافتهٔ ۱).
 - `modules.executor.extract_code` (۱۸۸).
 - قرارداد فراخوان: `ask(prompt, system=..., max_tokens=...)`؛ `job.stopping`؛ `subprocess.Popen` با `terminate/wait/kill`.

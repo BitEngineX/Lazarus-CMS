@@ -16,11 +16,14 @@ shipped:
 
 from __future__ import annotations
 
+import http.server
 import json
 import re
 import subprocess
 import sys
 import textwrap
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -1139,3 +1142,197 @@ def test_repair_state_survives_a_crashed_write(tmp_path, monkeypatch):
     reloaded = repair_module.Repair(project, ask=lambda *a, **k: "",
                                     editor=Editor(str(project.src)))
     assert reloaded.attempts.get("backend/app.py") == 1
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  The Runtime Agent contract (audit MRT-01)
+# ══════════════════════════════════════════════════════════════════════
+#
+# The audit probe: toolchain handed the agent a bare Path, the agent handed
+# Repair a Path where a Project was expected, and the install job died on
+# 'PosixPath' object has no attribute 'src' -- with the site already running
+# and the session stuck at BUILT, never LIVE.
+
+class _HealthySite(http.server.BaseHTTPRequestHandler):
+    """Every route answers 200: the site the agent should pass, not repair."""
+
+    def do_GET(self):
+        body = b"ok"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class _InstallConfig:
+    """Enough config for Session._start_install: an output dir, no API key."""
+
+    def __init__(self, base: Path):
+        self.base_dir = base
+        self.output_dir = base / "output"
+        self.data = {"api": {"url": "http://stub/v1/", "key": "", "model": "m"}}
+
+
+def _healthy_site():
+    """A real localhost server the agent can probe over HTTP. Yields the URL."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _HealthySite)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    return server, thread, url
+
+
+def test_runtime_agent_contract_takes_the_project_object(tmp_path):
+    """
+    The typed contract: `run()` takes the same Project object toolchain
+    already holds. On the old code this raised AttributeError on the
+    Project's missing `.parent` -- the exact shape of the MRT-01 crash.
+    A healthy site must come back ok with zero repair calls spent.
+    """
+    from lazarus.modules import runtime_agent
+
+    project = FakeProject(tmp_path)
+    server, thread, url = _healthy_site()
+    try:
+        runtime_agent.install_site(url)
+        spent: list = []
+        agent = runtime_agent.run(project, lambda *a, **k: spent.append(1) or "")
+        assert agent["ok"] is True
+        assert agent["errors"] == []
+        assert agent["rounds"] == 1
+        assert spent == [], "a healthy site must not spend a repair call"
+    finally:
+        runtime_agent.install_site("")
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_runtime_agent_contract_rejects_a_bare_path_legibly(tmp_path):
+    """
+    The audit's reproduction, kept as a boundary test: a bare Path -- what
+    the standard wiring used to pass -- is refused with a legible TypeError
+    at the door, not an obscure AttributeError three frames inside Repair.
+    """
+    from lazarus.modules import runtime_agent
+
+    with pytest.raises(TypeError, match="project object"):
+        runtime_agent.run(tmp_path / "proj" / "src", lambda *a, **k: "")
+
+
+def test_standard_install_reaches_live_with_the_runtime_agent(tmp_path,
+                                                              monkeypatch):
+    """
+    End to end, start to LIVE: a real generated backend, a real Flask server,
+    the runtime agent probing it over HTTP, and the session settling at LIVE.
+    On the old code the agent's crash escaped toolchain.build, the job thread
+    died with a traceback, and the session stayed at BUILT.
+    """
+    pytest.importorskip("flask")
+    from lazarus.modules import jobs, projects, session as session_module
+
+    project = projects.Project(tmp_path / "projects" / "demo",
+                               name="demo").create()
+    _minimal_backend(project.src)
+    dist = project.src / "frontend" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.html").write_text("<h1>demo</h1>", encoding="utf-8")
+    projects.write_json(project.program_path, {})  # no todo findings
+
+    monkeypatch.setattr(toolchain, "install_backend",
+                        lambda src, job=None: toolchain.Step("pip", True))
+    monkeypatch.setattr(toolchain, "install_frontend",
+                        lambda src, job=None: toolchain.Step("npm install", True))
+    monkeypatch.setattr(toolchain, "build_frontend",
+                        lambda src, job=None: toolchain.Step("npm run build", True))
+
+    config = _InstallConfig(tmp_path)
+    registry = jobs.Registry()
+    sess = session_module.Session(config, project, registry=registry)
+    sess.data["state"] = session_module.BUILT
+    sess.save()
+
+    out = sess._start_install()
+    job = registry.get(out.get("job") or "")
+    assert job is not None, out
+    deadline = time.time() + 60
+    while job.state == jobs.RUNNING and time.time() < deadline:
+        time.sleep(0.1)
+
+    try:
+        assert job.state == jobs.DONE, (
+            f"install job {job.state}: {job.error}\n" + "\n".join(job.snapshot()["log"][-8:]))
+        assert not job.error, job.error
+        # The agent really ran and its outcome is on the record: a healthy
+        # site means ok, nothing fixed and no error text persisted.
+        program = projects.read_json(project.program_path, {}) or {}
+        agent_outcome = (program.get("repairs") or {}).get("runtime_agent")
+        assert agent_outcome is not None, "the agent outcome is not on the record"
+        assert agent_outcome.get("ok") is True, agent_outcome
+        assert agent_outcome.get("fixed") == [] and agent_outcome.get("reason") == "", \
+            agent_outcome
+        # The whole point: the session is LIVE, not stuck at BUILT.
+        settled = session_module.Session(config, project, registry=registry)
+        assert settled.state == session_module.LIVE, settled.data["state"]
+        assert settled.data.get("site_url"), "LIVE without a site url"
+    finally:
+        runtime.stop(project.src)
+
+
+def test_a_crashed_runtime_agent_is_recorded_and_live_still_happens(tmp_path,
+                                                                    monkeypatch):
+    """
+    The other half of MRT-01: whatever the agent does, it must not drag the
+    install job down -- the site is serving, so the session must reach LIVE.
+    The crash is recorded as a failed verification, not swallowed.
+    """
+    pytest.importorskip("flask")
+    from lazarus.modules import jobs, projects, session as session_module
+
+    project = projects.Project(tmp_path / "projects" / "demo",
+                               name="demo").create()
+    _minimal_backend(project.src)
+    dist = project.src / "frontend" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.html").write_text("<h1>demo</h1>", encoding="utf-8")
+    projects.write_json(project.program_path, {})
+
+    monkeypatch.setattr(toolchain, "install_backend",
+                        lambda src, job=None: toolchain.Step("pip", True))
+    monkeypatch.setattr(toolchain, "install_frontend",
+                        lambda src, job=None: toolchain.Step("npm install", True))
+    monkeypatch.setattr(toolchain, "build_frontend",
+                        lambda src, job=None: toolchain.Step("npm run build", True))
+
+    def explode(*a, **k):
+        raise RuntimeError("agent exploded mid-probe")
+
+    monkeypatch.setattr("lazarus.modules.runtime_agent.run", explode)
+
+    config = _InstallConfig(tmp_path)
+    registry = jobs.Registry()
+    sess = session_module.Session(config, project, registry=registry)
+    sess.data["state"] = session_module.BUILT
+    sess.save()
+
+    out = sess._start_install()
+    job = registry.get(out.get("job") or "")
+    deadline = time.time() + 60
+    while job.state == jobs.RUNNING and time.time() < deadline:
+        time.sleep(0.1)
+
+    try:
+        assert job.state == jobs.DONE, (
+            f"install job {job.state}: {job.error}")
+        program = projects.read_json(project.program_path, {}) or {}
+        agent_outcome = (program.get("repairs") or {}).get("runtime_agent") or {}
+        assert agent_outcome.get("ok") is False, agent_outcome
+        assert "crashed" in agent_outcome.get("reason", ""), agent_outcome
+        settled = session_module.Session(config, project, registry=registry)
+        assert settled.state == session_module.LIVE, settled.data["state"]
+    finally:
+        runtime.stop(project.src)
