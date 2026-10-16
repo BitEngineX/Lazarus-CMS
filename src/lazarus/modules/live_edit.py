@@ -355,8 +355,39 @@ def run_edit(project, message: str, *, job, ask, output_dir) -> dict:
     # ── hot rebuild: restart only for backend changes, copy only pages ──
     backend = [p for p in patched if p.startswith("backend/")
                and p.endswith(".py")]
+    # MRT-07: frontend SOURCE -- the JSX/CSS/JS the site is made of. The old
+    # heuristic knew backend .py and dist/*.html and dropped everything else
+    # between the source tree and the deployed output: applied=1, ok=true,
+    # and the site never changed. A source patch now goes through the real
+    # pipeline: build, validate, publish every dist file -- or roll back.
+    frontend_src = [p for p in patched
+                    if p.startswith("frontend/")
+                    and not p.startswith(DIST_DIR + "/")]
     pages = [p[len(DIST_DIR) + 1:] for p in patched
              if p.startswith(DIST_DIR + "/") and p.endswith(".html")]
+
+    if frontend_src:
+        built = toolchain.build_frontend(src, job=job)
+        if not built.ok:
+            undone = _rollback(editor, mark, src, job)
+            reason = f"the frontend build failed on the patched code: " \
+                     f"{built.detail}"
+            emit("preview_ready", applied=0, rolled_back=True, degraded=True,
+                 reason=reason)
+            return _result(False, [], undone, budget, events, reason)
+        # The rebuild owns dist: publish every file it produced, not just the
+        # pages -- bundles, chunks, assets, all of it. hot_publish merges the
+        # manifest, so nothing a full build deployed is un-published here.
+        dist_files = [f[len(DIST_DIR) + 1:] for f in editor.files()
+                      if f.startswith(DIST_DIR + "/")]
+        published = toolchain.hot_publish(src, output_dir, dist_files, job=job)
+        if not published.ok:
+            undone = _rollback(editor, mark, src, job)
+            reason = f"the rebuilt frontend could not be published: " \
+                     f"{published.detail}"
+            emit("preview_ready", applied=0, rolled_back=True, degraded=True,
+                 reason=reason)
+            return _result(False, [], undone, budget, events, reason)
 
     job.at(3, "hot rebuild")
     if backend:
