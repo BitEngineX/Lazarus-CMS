@@ -258,6 +258,8 @@ def _broken_blueprint() -> dict:
         "progress": {"completed": [], "failed": {}, "calls_used": 0, "updated_at": None},
         "design_context": {
             "project_name": "Broken",
+            "actors": [{"id": "user", "name": "User",
+                        "description": "the person using it"}],
             "capabilities": [{"id": "cap1", "actor": "user", "statement": "do a thing"}],
             "out_of_scope": ["no newsletter subscriptions"],
         },
