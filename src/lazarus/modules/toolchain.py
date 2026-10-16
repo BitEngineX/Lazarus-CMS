@@ -947,6 +947,26 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True,
                                          + ", ".join(agent["fixed"]))
                                     # Re-probe after the agent's repairs.
                                     record(runtime.smoke_probe(src, job=job))
+                                # MRT-10: the verdict is a build step -- an
+                                # agent that probed to the last round and
+                                # never got a clean pass does not leave the
+                                # build green. (A crash above stays
+                                # non-gating: that is the MRT-01 contract.)
+                                verdict_ok = bool(agent.get("ok"))
+                                verdict_detail = (
+                                    f"clean pass in {agent.get('rounds')} "
+                                    f"round(s), {len(agent.get('fixed', []))} "
+                                    "file(s) fixed"
+                                    if verdict_ok else
+                                    ("; ".join(agent.get("errors", []))[:300]
+                                     or "no clean pass"))
+                                record(Step("runtime agent", verdict_ok,
+                                            verdict_detail))
+                            finally:
+                                # The agent's URL registration is per-build
+                                # module state: left behind it poisons the
+                                # next build in the same process.
+                                runtime_agent.install_site("")
         else:
             blocked = next((s for s in steps if not s.ok), None)
             if blocked is not None and blocked.name == "tests":
@@ -975,6 +995,11 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True,
         }
         projects.write_json(project.program_path, program)
     live = next((s.detail for s in steps if s.name == "serve" and s.ok), "")
+    # MRT-10: the agent's restart may have moved the site to a fresh boot --
+    # the live URL is what is serving NOW, not what the serve step recorded.
+    _state_now = runtime.status(src)
+    if _state_now.get("running") and _state_now.get("url"):
+        live = _state_now["url"]
     return {
         "ok": ok,
         "steps": [{"name": s.name, "ok": s.ok, "detail": s.detail}

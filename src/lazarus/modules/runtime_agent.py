@@ -170,11 +170,22 @@ def run(project, ask, *, job=None, max_rounds: int | None = None) -> dict:
             if fix_outcome:
                 fixed.append(target)
 
-        # Restart the site so the fix takes effect.
-        _restart_site()
+        # Restart the site so the fix takes effect (MRT-10: through the
+        # official per-project lifecycle -- stop, start, re-register).
+        _restart_site(project_src)
 
-    return {"ok": len(fixed) > 0 or not errors,
-            "rounds": rounds, "fixed": fixed, "errors": errors}
+    # MRT-10: the loop can end right after a repair+restart, before anyone
+    # re-probed. The verdict is decided by one final free probe (no API
+    # calls -- it is plain HTTP against the local site), not by the count
+    # of repairs: a site that still answers 500 is not ok, however many
+    # files were rewritten.
+    for path in _collect_endpoints():
+        status, body = _get(path)
+        if status >= 500 or status == 0:
+            errors.append(f"{path}: still failing after the last restart")
+            return {"ok": False, "rounds": rounds, "fixed": fixed,
+                    "errors": errors}
+    return {"ok": True, "rounds": rounds, "fixed": fixed, "errors": errors}
 
 
 def _repair_file(project_src: Path, relative: str, error_text: str,
@@ -223,9 +234,32 @@ Fix the error. Reply with ONLY the corrected file content, no explanation."""
     return True
 
 
-def _restart_site() -> None:
-    """Restart the generated site process so fixes take effect."""
-    global _site_process
+def _restart_site(project_src=None) -> None:
+    """
+    Restart the generated site process so fixes take effect.
+
+    MRT-10: through the OFFICIAL per-project lifecycle -- `runtime.stop`
+    (the pidfile-token contract, safe against recycled PIDs) then
+    `runtime.start` (which waits for the boot and registers the new
+    process) -- and the URL is re-registered from status, because a restart
+    may land on a different port. The old code terminated a handle that the
+    standard path never even registered (`_site_process` stayed None, so
+    this was a no-op) and never started anything: the site kept serving
+    pre-repair code while the agent probed the corpse.
+    """
+    global _site_url, _site_process
+    if project_src is not None:
+        from . import runtime  # local: runtime lazily imports toolchain
+        runtime.stop(Path(project_src))
+        runtime.start(Path(project_src))
+        state = runtime.status(Path(project_src))
+        if state.get("running"):
+            install_site(state["url"])
+        else:
+            _site_url = ""
+        return
+    # Legacy: a caller that registered its own Popen handle. Terminate it;
+    # the launcher is restarted by whoever owns the lifecycle.
     if _site_process is None:
         return
     try:
@@ -236,4 +270,3 @@ def _restart_site() -> None:
             _site_process.kill()
         except Exception:
             pass
-    # The launcher will be restarted by the caller or toolchain.
