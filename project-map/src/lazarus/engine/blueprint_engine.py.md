@@ -142,3 +142,11 @@
 - سطح پایین‌تر: چهار زیرماژول store/units/stages/validate توسط همین فایل مصرف می‌شوند و هرگز مستقیماً توسط session.
 
 **این چه چیزی را می‌خواند/صدا می‌زند:** `engine/lib.py` (AIError و در عمق call chain: ask_json/Budget لاگ‌پذیر)، `blueprint_store.py` (Budget، چک‌پوینت، batchها)، `blueprint_units.py` (`_run_units` — استخر اجرای موازی)، `blueprint_stages.py` (کال‌های مدل و applyها + مسیر quick map)، `blueprint_validate.py` (validate/repair/validate_quick)، و فایل JSON قالب `src/lazarus/engine/json/blueprint_blank.json` (از طریق `blank_blueprint`).
+
+---
+
+## به‌روزرسانی STATE — PB-01: عبور لغو به هفت مرحلهٔ استاندارد (2026-10-16)
+
+> نویسنده: عامل STATE (تیم بیرونی ۲) · PR: agent/state/pb01-stop-propagation
+
+هر هفت فراخوانی `_run_units()` در `build_blueprint()` (مراحل inventory/classes/methods/tables/ui/api/usecases، خطوط ~318-408) اکنون `should_stop=should_stop` را keywordی می‌دهند — پیش از فیکس، callback لغو که session به engine می‌داد در مراحل batch به driver نمی‌رسید و پس از stop همهٔ unitهای صف‌شده شروع می‌شدند (پروب ممیزی: units_started=10). همراه آن، `_run_units` (blueprint_units.py) پنجرهٔ submission را به MAX_WORKERS محدود کرد: submit بعدی فقط پس از complete شدن یکی، و چک stop روی هر submit — حتی در صورت رگرسیون آینده، شعاع آسیب یک موج است نه کل صف. آزمون رگرسیون: tests/test_stop_propagation.py (۱۰ unit، دو worker، توقف پس از موج اول → صفر call برای صف باقی‌مانده).

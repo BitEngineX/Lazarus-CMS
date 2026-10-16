@@ -322,7 +322,7 @@ def build_blueprint(
             [(f'inventory:{m["id"]}', m) for m in modules],
             lambda module: build_inventory(data, module),
             lambda target, module, result: _apply_inventory(target, module, result),
-            budget, path, say, "modules", retry_failed,
+            budget, path, say, "modules", retry_failed, should_stop=should_stop,
         )
         say(f'         {len(classes_of(data))} classes, {len(data["enums"])} enums')
         if halted():
@@ -336,7 +336,7 @@ def build_blueprint(
             [(f'class:{c["id"]}', c["id"]) for c in classes_of(data)],
             lambda class_id: build_class_detail(data, class_id),
             lambda target, class_id, result: _apply_class_detail(target, class_id, result),
-            budget, path, say, "classes", retry_failed,
+            budget, path, say, "classes", retry_failed, should_stop=should_stop,
         )
         if halted():
             return data
@@ -352,7 +352,7 @@ def build_blueprint(
             data, units,
             lambda payload: build_methods(data, payload[0], payload[1]),
             lambda target, payload, result: _apply_methods(target, payload[0], result),
-            budget, path, say, "method batches", retry_failed,
+            budget, path, say, "method batches", retry_failed, should_stop=should_stop,
         )
         report = blueprint_report(data)
         say(f'         {report["contracted"]}/{report["methods"]} methods contracted')
@@ -367,7 +367,7 @@ def build_blueprint(
             [(f"tables:{i}", batch) for i, batch in enumerate(_table_batches(data))],
             lambda batch: build_tables(data, batch),
             lambda target, batch, result: _apply_tables(target, batch, result),
-            budget, path, say, "table batches", retry_failed,
+            budget, path, say, "table batches", retry_failed, should_stop=should_stop,
         )
         if halted():
             return data
@@ -379,7 +379,7 @@ def build_blueprint(
             data, [("ui", None)],
             lambda _payload: build_ui(data),
             lambda target, _payload, result: target.update({"ui": result}),
-            budget, path, say, "ui", retry_failed,
+            budget, path, say, "ui", retry_failed, should_stop=should_stop,
         )
         if halted():
             return data
@@ -391,7 +391,7 @@ def build_blueprint(
             [(f'api:{m["id"]}', m) for m in modules],
             lambda module: build_api(data, module),
             lambda target, module, result: _apply_api(target, module, result),
-            budget, path, say, "modules", retry_failed,
+            budget, path, say, "modules", retry_failed, should_stop=should_stop,
         )
         if halted():
             return data
@@ -404,7 +404,7 @@ def build_blueprint(
             [(f"usecases:{i}", batch) for i, batch in enumerate(_usecase_batches(data))],
             lambda batch: build_use_cases(data, batch),
             lambda target, batch, result: _apply_use_cases(target, batch, result),
-            budget, path, say, "use case batches", retry_failed,
+            budget, path, say, "use case batches", retry_failed, should_stop=should_stop,
         )
         if halted():
             return data

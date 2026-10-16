@@ -16,7 +16,7 @@ import json
 import os
 import re
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from .lib import AIError
 from .proposal_engine import _Stopped, normalize_text
@@ -219,83 +219,96 @@ The caller resumes by running the same stage again.
         return bool(should_stop and should_stop())
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = {}
-        for key, payload in pending:
-            if stopped():
-                break
-            if not budget.take():
-                break
-            futures[pool.submit(guarded, payload)] = (key, payload)
+        # The submission window is the worker count, never the whole queue
+        # (PB-01): a stage of ten units used to submit everything up front,
+        # so a stop that arrived after the first wave still watched every
+        # queued call start. Now at most MAX_WORKERS calls are in flight;
+        # the next submit happens only when one completes, and the stop
+        # check sits on every submit. Even if the propagation regressed,
+        # the blast radius is one wave, not the backlog.
+        futures: dict = {}
+        queue = list(pending)
 
-        if stopped():
-            # Units charged at submit but not yet started would burn calls
-            # for a run the user has already abandoned: cancel them and give
-            # their charges back.
-            for future in futures:
-                if future.cancel():
+        def drain():
+            """Refill the window: submit while workers are free and no one
+            has asked to stop and the budget still has calls."""
+            while queue and len(futures) < MAX_WORKERS:
+                if stopped():
+                    queue.clear()
+                    return
+                if not budget.take():
+                    queue.clear()
+                    return
+                key, payload = queue.pop(0)
+                futures[pool.submit(guarded, payload)] = (key, payload)
+
+        drain()
+        while futures:
+            done_set, _ = wait(futures, return_when=FIRST_COMPLETED)
+            for future in done_set:
+                if future.cancelled():
+                    futures.pop(future, None)
+                    continue
+                key, payload = futures.pop(future)
+                if stopped():
+                    # A stop that arrived while calls were in flight keeps
+                    # every unit already finished and cancels the ones
+                    # still queued.
+                    for f in futures:
+                        if f.cancel():
+                            budget.refund()
+                try:
+                    result = future.result()
+                except _Stopped:
+                    # The guard refused real work after a stop; nothing was
+                    # called and this unit is neither done nor failed -- a
+                    # rerun picks it up exactly as if it were new.
                     budget.refund()
-
-        for future in as_completed(futures):
-            if future.cancelled():
-                continue
-            if stopped():
-                # A stop that arrived while calls were in flight keeps every
-                # unit already finished and cancels the ones still queued.
-                for f in futures:
-                    if f.cancel():
-                        budget.refund()
-            key, payload = futures[future]
-            try:
-                result = future.result()
-            except _Stopped:
-                # The guard refused real work after a stop; nothing was
-                # called and this unit is neither done nor failed -- a rerun
-                # picks it up exactly as if it were new.
-                budget.refund()
-                continue
-            except BudgetSkipped:
-                # Skipped before any call was made: the submit-time charge
-                # comes back off the bill, the attempt counter stays at zero
-                # and a later run retries the unit as if it were new.
-                budget.refund()
-                stalled += 1
-                mark_failed(data, key, "skipped: the API is rate limiting",
-                            transient=True)
-                continue
-            except AIError as exc:
-                failures += 1
-                if _is_quota_error(exc):
-                    # Not this unit's fault, so its attempt counter is untouched
-                    # and a later run will retry it exactly as if it were new.
-                    if budget.walled:
-                        stalled += 1
+                    continue
+                except BudgetSkipped:
+                    # Skipped before any call was made: the submit-time charge
+                    # comes back off the bill, the attempt counter stays at zero
+                    # and a later run retries the unit as if it were new.
+                    budget.refund()
+                    stalled += 1
+                    mark_failed(data, key, "skipped: the API is rate limiting",
+                                transient=True)
+                    continue
+                except AIError as exc:
+                    failures += 1
+                    if _is_quota_error(exc):
+                        # Not this unit's fault, so its attempt counter is untouched
+                        # and a later run will retry it exactly as if it were new.
+                        if budget.walled:
+                            stalled += 1
+                        else:
+                            budget.hit_quota()
+                            if progress:
+                                progress(f"      {key}: rate limited - {exc}")
+                        mark_failed(data, key, str(exc), transient=True)
                     else:
-                        budget.hit_quota()
+                        budget.clear_quota()
+                        mark_failed(data, key, str(exc))
                         if progress:
-                            progress(f"      {key}: rate limited - {exc}")
-                    mark_failed(data, key, str(exc), transient=True)
-                else:
+                            progress(f"      {key}: failed - {exc}")
+                    continue
+
+                try:
+                    apply_result(data, payload, result)
+                except (KeyError, TypeError, ValueError) as exc:
                     budget.clear_quota()
-                    mark_failed(data, key, str(exc))
+                    mark_failed(data, key, f"unusable reply: {exc}")
+                    failures += 1
                     if progress:
-                        progress(f"      {key}: failed - {exc}")
-                continue
+                        progress(f"      {key}: unusable reply - {exc}")
+                    continue
 
-            try:
-                apply_result(data, payload, result)
-            except (KeyError, TypeError, ValueError) as exc:
                 budget.clear_quota()
-                mark_failed(data, key, f"unusable reply: {exc}")
-                failures += 1
-                if progress:
-                    progress(f"      {key}: unusable reply - {exc}")
-                continue
-
-            budget.clear_quota()
-            mark_done(data, key)
-            data["progress"]["calls_used"] = budget.total
-            save_blueprint(data, path)
-            done += 1
+                mark_done(data, key)
+                data["progress"]["calls_used"] = budget.total
+                save_blueprint(data, path)
+                done += 1
+            drain()
 
     if stalled and progress:
         progress(f"      {stalled} more unit(s) left untouched - waiting on the "

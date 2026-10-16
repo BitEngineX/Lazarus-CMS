@@ -128,3 +128,11 @@
 - تست‌ها: `tests/test_blueprint_split.py` و `tests/test_shared_tools.py` سطح نمادهای facade را قفل می‌کنند؛ `tests/test_budget_gates.py` رفتار Budget/wall/refund در `_run_units` را می‌راند؛ `tests/test_stop_signal.py` توقف وسط wave را.
 
 **این چه چیزی را می‌خواند/صدا می‌زند:** `.blueprint_store` (Budget/is_done/attempts_on/mark_done/mark_failed/save_blueprint/classes_of/MAX_UNIT_ATTEMPTS/_is_quota_error)، `.lib` (AIError)، `.proposal_engine` (`_Stopped`، `normalize_text`)؛ فایل چک‌پوینت blueprint از طریق `save_blueprint`؛ استخر نخ با `LAZARUS_BP_WORKERS`.
+
+---
+
+## به‌روزرسانی STATE — PB-01: پنجرهٔ submission محدود (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb01-stop-propagation
+
+حلقهٔ اجرای `_run_units` از «submit کل صف، سپس as_completed» به «پنجرهٔ لغزان به پهنای MAX_WORKERS» بازنویسی شد (wait FIRST_COMPLETED + drain پس از هر تکمیل). قراردادهای قبلی حفظ شد: شارژ در submit، refund برای _Stopped/BudgetSkipped/آینده‌های cancel‌شده، checkpoint بلافاصله پس از هر unit، دیوار quota و سقف تلاش. تفاوت رفتاری: unitهای پشت پنجره دیگر submit نمی‌شوند تا stop فرصت دیدن آن‌ها را داشته باشد (قبلاً همه submit می‌شدند و فقط گارد worker جلوی کارشان را می‌گرفت).
