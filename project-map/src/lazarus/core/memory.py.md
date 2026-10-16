@@ -134,3 +134,11 @@ docstring کلاس (خطوط ۱۶–۱۹): `Persistent memory - stores conversat
 
 - **چه چیزی آن را import/فراخوانی می‌کند (Grep):** `src/lazarus/core/__init__.py` (خط ۳، re-export)؛ `src/lazarus/web/app.py` (تولید `Memory()` برای تاریخچهٔ چت و مسیر پاک‌سازی)؛ `src/lazarus/engine/proposal_runner.py` (جمع‌آوری شرح/تاریخچه در CLI)؛ `tests/test_memory.py` (۴۴ خط، تست‌های round-trip/سقف/clear). مصرف غیرمستقیم: قالب‌های چت از طریق `/api/chat-history`.
 - **این فایل چه چیزی را فراخوانی می‌کند:** فقط stdlib؛ به هیچ ماژول دیگر لازاروس ارجاع ندارد (فقط الگویش از config.py گرفته شده — رابطهٔ متنی نه import).
+
+---
+
+## به‌روزرسانی STATE — CORE-PERSIST-002: قفل بین‌پردازه‌ای و temp یکتا (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/cp002-atomic-lock
+
+`_atomic_write` اکنون از `core/atomic.py:atomic_write_text` می‌گذرد (temp یکتای 0600 با mkstemp + os.replace — نام ثابت `conversations.json.tmp` حذف شد) و `save_message`/`save_fact`/`clear` کل read-modify-write را زیر `FileLock` فایل-محور (`<file>.lock` + fcntl.flock) نگه می‌دارند — به‌علاوهٔ `_LOCK` قدیمی همین پردازه. اثر پروب ممیزی: دو پردازهٔ هم‌زمان دیگر نه FileNotFoundError می‌گیرند و نه پیام دیگری را گم می‌کنند (آزمون چندپردازه‌ای واقعی با rendezvous در tests/test_atomic_persistence.py). پروندهٔ نهایی از بدو تولید 0600 است (سمت SEC/CORE-PERSIST-001: مهاجرت فایل‌های موجود و mode دایرکتوری هنوز مالک جدا دارد).

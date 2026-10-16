@@ -4,12 +4,26 @@ import threading
 import time
 from pathlib import Path
 
+from .atomic import FileLock, atomic_write_text
+
 
 # One lock for every instance: the web layer constructs a fresh `Memory()`
 # per call, so a per-instance lock would let two threads read-modify-write
 # the same file concurrently and lose messages. A module-level lock serialises
 # them all within this process.
 _LOCK = threading.Lock()
+
+
+def _file_lock(path: Path) -> FileLock:
+    """The cross-process lock for one state file (CORE-PERSIST-002).
+
+    The web layer may run several WSGI worker processes against the same
+    `~/.lazarus`; a process-local threading.Lock cannot see the others.
+    The lock file is stable (`<file>.lock`), so every writer in every
+    process queues on the same flock and a read-modify-write can no
+    longer lose one writer's update.
+    """
+    return FileLock(path)
 
 
 class Memory:
@@ -51,11 +65,11 @@ class Memory:
         return data if isinstance(data, list) else []
 
     def _atomic_write(self, path, data):
-        """Write via a temp file + rename, so a crash mid-write can never
-        leave a truncated JSON behind -- the same pattern config.py uses."""
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
-        tmp.replace(path)
+        """Write via a unique temp file + rename, so a crash mid-write can
+        never leave a truncated JSON behind -- and two processes can never
+        collide on one fixed `.tmp` name (CORE-PERSIST-002). The final
+        file is created 0600, like the rest of the state here."""
+        atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False))
 
     def _load_facts(self):
         data = self._load_json(self.facts_file, {})
@@ -63,7 +77,7 @@ class Memory:
 
     def save_message(self, role, content):
         """Save a message to conversation history"""
-        with _LOCK:
+        with _LOCK, _file_lock(self.conversations_file):
             conversations = self._load_conversations()
             conversations.append({
                 "role": role,
@@ -83,7 +97,7 @@ class Memory:
 
     def save_fact(self, key, value):
         """Save a fact (like user preferences)"""
-        with _LOCK:
+        with _LOCK, _file_lock(self.facts_file):
             facts = self._load_facts()
             facts[key] = {"value": value, "time": time.strftime("%Y-%m-%d %H:%M:%S")}
             self._atomic_write(self.facts_file, facts)
@@ -102,6 +116,7 @@ class Memory:
 
     def clear(self):
         """Clear all memory"""
-        with _LOCK:
+        with _LOCK, _file_lock(self.conversations_file), \
+                _file_lock(self.facts_file):
             self._atomic_write(self.conversations_file, [])
             self._atomic_write(self.facts_file, {})
