@@ -21,6 +21,8 @@ import re
 import subprocess
 import sys
 import textwrap
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -455,6 +457,157 @@ def test_free_port_does_not_hand_out_the_same_port_twice():
     first = runtime.free_port()
     second = runtime.free_port()
     assert first != second
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Boot-failure cleanup: no orphans (audit MRT-02)
+# ══════════════════════════════════════════════════════════════════════
+#
+# The audit probe: a fresh launcher that never answers /__alive inside
+# BOOT_TIMEOUT is terminated by nobody -- it is not in `_running` yet and
+# has no pidfile, so stop(src) cannot see it. With `start_new_session=True`
+# it even outlives the request that spawned it.
+
+def _sleeping_backend(src: Path, seconds: int = 30) -> None:
+    """A backend whose create_app() hangs: boot health can never pass."""
+    _write(src, "backend/__init__.py", "")
+    _write(src, "backend/app.py", f"""
+        import time
+
+        from flask import Flask
+
+
+        def create_app():
+            time.sleep({seconds})
+            return Flask(__name__)
+    """)
+
+
+class _PopenRecorder:
+    """A subprocess-module shim for `runtime` that remembers every spawn."""
+
+    def __init__(self, monkeypatch):
+        import types
+
+        self.spawned: list[subprocess.Popen] = []
+        real = runtime.subprocess
+
+        class _RecordingPopen(subprocess.Popen):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                self.spawned.append(self)
+
+        shim = types.SimpleNamespace(
+            Popen=_RecordingPopen, run=real.run, DEVNULL=real.DEVNULL,
+            STDOUT=real.STDOUT, TimeoutExpired=real.TimeoutExpired,
+            SubprocessError=real.SubprocessError, PIPE=real.PIPE)
+        # The recorder must see the spawns the shim makes.
+        _RecordingPopen.spawned = self.spawned
+        monkeypatch.setattr(runtime, "subprocess", shim)
+
+    def last(self) -> subprocess.Popen | None:
+        return self.spawned[-1] if self.spawned else None
+
+
+def test_boot_health_timeout_leaves_no_orphan(tmp_path, monkeypatch):
+    """
+    MRT-02, the audit reproduction: BOOT_TIMEOUT shorter than a hung
+    create_app(). start() must come back a failed step with the freshly
+    spawned launcher already dead -- no child alive after start returns,
+    no pidfile lie, no process nobody can stop.
+    """
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _sleeping_backend(project.src)
+    monkeypatch.setattr(runtime, "BOOT_TIMEOUT", 0.25)
+    recorder = _PopenRecorder(monkeypatch)
+
+    step = runtime.start(project.src)
+
+    assert not step.ok
+    assert not (project.src / runtime.PIDFILE).exists()
+    assert runtime.status(project.src)["running"] is False
+    # The booting registration is settled state: cleaned up either way.
+    assert runtime._booting == {}, "stale booting registration"
+    child = recorder.last()
+    assert child is not None, "the launcher was never spawned"
+    try:
+        assert child.poll() is not None, (
+            "the boot-failed process outlived start(): orphaned")
+    finally:
+        if child.poll() is None:  # only reachable on the old, broken code
+            child.kill()
+            child.wait()
+
+
+def test_stop_reaches_a_server_that_is_still_booting(tmp_path, monkeypatch):
+    """
+    MRT-02, the operator's side: Stop pressed while the launcher is mid-boot
+    (no pidfile yet, not in `_running`). The booting process must be
+    reachable through its registration and killed, and start() must come
+    back a failed step instead of reporting a site that is being torn down.
+    """
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _sleeping_backend(project.src)
+    monkeypatch.setattr(runtime, "BOOT_TIMEOUT", 10.0)
+    recorder = _PopenRecorder(monkeypatch)
+
+    results: list = []
+
+    def boot():
+        results.append(runtime.start(project.src))
+
+    thread = threading.Thread(target=boot, daemon=True)
+    thread.start()
+    try:
+        deadline = time.time() + 15
+        while recorder.last() is None and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.3)  # let it be genuinely mid-boot, health not passing
+        assert runtime.stop(project.src) is True, (
+            "stop() could not reach a server that is still booting")
+        thread.join(timeout=15)
+        assert results and not results[0].ok
+    finally:
+        runtime.stop(project.src)
+
+
+def test_boot_timeout_terminates_without_relying_on_the_registry(tmp_path,
+                                                                 monkeypatch):
+    """
+    MRT-02 hardening: the timeout path must terminate the local Popen handle
+    directly, not look the process up again. Whatever happens to the booting
+    registry meanwhile -- a concurrent stop() consuming the entry, a lost
+    record -- the child must still not outlive start().
+    """
+    pytest.importorskip("flask")
+    project = FakeProject(tmp_path)
+    _sleeping_backend(project.src)
+    monkeypatch.setattr(runtime, "BOOT_TIMEOUT", 1.5)
+    recorder = _PopenRecorder(monkeypatch)
+
+    results: list = []
+
+    def boot():
+        results.append(runtime.start(project.src))
+
+    thread = threading.Thread(target=boot, daemon=True)
+    thread.start()
+    try:
+        deadline = time.time() + 10
+        while recorder.last() is None and time.time() < deadline:
+            time.sleep(0.02)
+        # The registration is gone (any concurrent consumer); the child is
+        # still booting. The timeout path must not need the registry.
+        runtime._booting.pop(str(project.src), None)
+        thread.join(timeout=15)
+        assert results and not results[0].ok
+        child = recorder.last()
+        assert child.poll() is not None, (
+            "the timeout path relied on the booting registry and lost the child")
+    finally:
+        runtime.stop(project.src)
 
 
 # ══════════════════════════════════════════════════════════════════════
