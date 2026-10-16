@@ -213,3 +213,7 @@ append به `models` (با setdefault) و save. کلید مدل plaintext در c
 ## بسته‌شدن CORE-PERSIST-003 (PR #48)
 
 ثابت‌های `_PRIVATE_DIR_MODE = 0o700` و `_PRIVATE_FILE_MODE = 0o600` (هم‌خانوادهٔ CORE-PERSIST-001 در memory): `_quarantine` بایت‌های خراب را با `atomic_write_text` می‌نویسد (0600 از لحظهٔ تولد، بدون پنجرهٔ replace→chmod) و `_harden_private_state` در `__init__` زیر قفل، `config.json`، `config.json.broken` و `config.json.tmp*` سرگردان قدیمی را 0600 و دایرکتوری مشترک را 0700 می‌کند — حتی وقتی Config اولین سازندهٔ آن است. همهٔ chmodها OSError-tolerant. نیمهٔ temp خودِ یافته قبلاً با CORE-PERSIST-002 بسته شده بود.
+
+## WEBCLI-07 (PR #53)
+
+دو کلید پیش‌فرض خالی در first-run data: `public_admin_origin` و `public_output_origin` — originهای canonical استقرار (شامل https)؛ اعتبارسنجی در لایهٔ وب.
