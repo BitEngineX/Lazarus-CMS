@@ -251,3 +251,7 @@ Docstring (۱۵–۱۹) قانون بنیادی را از معماری load/stor
 ## بسته‌شدن ISA-PATH-004 (PR #64)
 
 `parse_address` فقط spellings کانونیک fs را می‌پذیرد: `//`، قطعات `.`، و slash انتهایی → `ISAError` در زمان کامپایل (نه «already exists» دیرهنگام در build). فرم‌های غیرکانونیک که قبلاً قانونی شمرده می‌شدند در برابر Editor دو address به نظر می‌رسیدند ولی یک فایل بودند — protection اکنون یک spelling برای هر فایل می‌بیند. پروب‌ها: `tests/test_isa_path_004.py` (۹ پروب).
+
+## بسته‌شدن ISA-VAL-008 (PR #69)
+
+`validate_instruction` بر روی ورودی بدخیم total ماند (فهرست مشکلات برمی‌گرداند، exception نمی‌دهد): `est_tokens` فقط integer نامنفیِ غیر-boolean می‌پذیرد (bool زیرکلاس int است و گارد جدا می‌خواهد؛ عدد منفی دروغ در گزارش هزینه است)؛ و عناصر `reads`/`writes` پیش از set/sorted/parse باید string باشند — عنصر سرگردان به‌عنوان یک مشکل bounded همراه با repr مقادیر متخلف گزارش و حلقه ادامه می‌یابد، پس یک عنصر بد دیگر کل validator را با TypeError نمی‌کشد (repro ممیزی: `['rom:context', 7]`). پروب‌ها: `tests/test_isa_val_008_cost_and_types.py` (۸ پروب شامل دو کنترل مثبت).
