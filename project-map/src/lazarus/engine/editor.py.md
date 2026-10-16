@@ -221,3 +221,7 @@ docstring کلاس (۱۱۹–۱۲۷): «Every file operation the build is allowe
 ## بسته‌شدن EDT-SCALE-005 (PR #66)
 
 `JOURNAL_MAX_ENTRIES = 2 × BACKUP_KEEP`: سقف entries ژورنال (قدیمی‌ها اول بیرون — بکاپ‌هایشان قبلاً prune شده)، offset یکنوا `_journal_offset` که mark()/revert_to() را مطلق نگه می‌دارد، فایل بازنویسی‌شده در هر record کران‌دار (~۴۰۰ entry) — I/O تجمعی دیگر با طول بیلد بی‌حد نیست. فیلد `offset` در schema ژورنال افزوده شد (باز یکتاساز EDT-JRN-003 آن را می‌پذیرد؛ ژورنال قدیمی بدون offset هم معتبر است). پروب‌ها: `tests/test_edt_scale_005_journal_cap.py` (۵ پروب).
+
+## بسته‌شدن EDT-JRN-007 (PR #68)
+
+JSON معتبر با root type غلط دیگر recovery را نمی‌بندد: دروازهٔ type/schema که ممیزی خواسته بود (`isinstance(data, dict)`، root رشته‌ای مقایسه‌شده با realpath، entries لیستی از dictهای دارای op/path رشته‌ای) با لودر EDT-JRN-003 (`_journal_is_trustworthy`) پیاده شده بود و این PR قرارداد کامل را با پروب‌های اختصاصی همان اشکالِ نام‌بردهٔ ممیزی قفل کرد: `[]`، `{}`، `{"entries": "x"}` و entries غیر-dict هرکدام → بدون کرش، قرنطینه + مارکر `journal_reset` با note، و ویرایشگر پس از recovery همچنان کار می‌کند (create/overwrite/undo). پروب‌ها: `tests/test_edt_jrn_007_root_type.py` (۵ پروب).
