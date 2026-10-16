@@ -39,6 +39,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ..engine import sandbox
+from ..engine.sandbox import SandboxPolicy
+
 # Long enough for a cold npm cache on a slow link, short enough that a hung
 # command fails the job instead of holding the one build slot forever.
 TIMEOUT_VENV = 180
@@ -104,7 +107,27 @@ def _step(job, line: str) -> None:
         job.step(line)
 
 
-def run_command(argv: list[str], cwd, *, timeout: int, job=None
+# ── MRT-03 wiring (slice 2): every build command is a sandboxed child ──
+#
+# run_command is the one funnel all of pip, npm, venv and the generated
+# project's tests already flow through. The policy split follows what each
+# child legitimately needs (contracts: prompts/team-SEC.md, reviewed by
+# RUN before merge):
+#
+# * INSTALL_POLICY -- pip/npm installs talk to the network by definition,
+#   so no network namespace; they still get the rebuilt (credential-free)
+#   env and the rlimits.
+# * BUILD_POLICY -- venv creation, npm build lifecycle and the generated
+#   project's tests need no egress. On a namespace host that means a fresh
+#   network namespace with no routes; on an rlimits-only host it degrades
+#   to rlimits (the slice-1 probe decision: such hosts report backend()
+#   == "rlimits" and builds must still succeed there).
+INSTALL_POLICY = SandboxPolicy(allow_network=True)
+BUILD_POLICY = SandboxPolicy(allow_network=False)
+
+
+def run_command(argv: list[str], cwd, *, timeout: int, job=None,
+                policy: SandboxPolicy | None = None
                 ) -> tuple[int, str]:
     """
     Run one command and return (exit code, output).
@@ -112,7 +135,14 @@ def run_command(argv: list[str], cwd, *, timeout: int, job=None
     No `shell=True`: the arguments come from paths on disk, and a project
     directory containing a quote or an ampersand must be an odd directory name
     rather than an injection point.
+
+    MRT-03 (slice 2): the child is sandboxed -- env rebuilt from the policy
+    (credential-shaped names dropped before any allowlist), rlimits applied,
+    and network namespaces where the policy refuses egress and the host can
+    provide them. Install-type callers pass INSTALL_POLICY; the default is
+    the stricter BUILD_POLICY.
     """
+    active = policy or BUILD_POLICY
     _log(job, f"$ {' '.join(argv)}   (in {cwd})")
     try:
         finished = subprocess.run(
@@ -121,6 +151,8 @@ def run_command(argv: list[str], cwd, *, timeout: int, job=None
             # Some npm and pip subcommands wait on stdin when they detect a
             # terminal. There is no one to answer here, so give them EOF.
             stdin=subprocess.DEVNULL,
+            env=sandbox.child_env(active),
+            preexec_fn=sandbox.preexec_for(active),
         )
     except FileNotFoundError:
         return 127, f"{argv[0]} is not installed or not on PATH"
@@ -181,7 +213,7 @@ def install_backend(src: Path, *, job=None) -> Step:
     code, output = run_command(
         [str(python), "-m", "pip", "install", "--disable-pip-version-check",
          "-r", "backend/requirements.txt"],
-        src, timeout=TIMEOUT_PIP, job=job)
+        src, timeout=TIMEOUT_PIP, job=job, policy=INSTALL_POLICY)
     if code != 0:
         return Step("pip", False, output)
     return Step("pip", True)
@@ -200,7 +232,8 @@ def install_frontend(src: Path, *, job=None) -> Step:
     _log(job, "npm install downloads and runs install scripts from the packages "
               "frontend/package.json names")
     code, output = run_command([npm, "install", "--no-fund", "--no-audit"],
-                               frontend, timeout=TIMEOUT_NPM_INSTALL, job=job)
+                               frontend, timeout=TIMEOUT_NPM_INSTALL, job=job,
+                               policy=INSTALL_POLICY)
     if code != 0:
         return Step("npm install", False, output)
     return Step("npm install", True)
