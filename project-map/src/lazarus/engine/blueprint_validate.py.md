@@ -217,3 +217,7 @@ Docstring ماژول (۱–۸): «Seven `_check_*` passes resolve every type, re
 - `tests/test_blueprint_quick.py:319` (`validate_quick` → status/issue)، `:324` (`result["checks"] == list(QUICK_GATE_CHECKS)`)، `:345-347` (تفکیک گیت: quick سبز / استاندارد قرمز روی همان داده)، `:502` (`validate(reference)["status"] == "ok"` روی قالب مرجع).
 
 **این فایل چه چیزهایی را مصرف می‌کند:** `lib.AIError/PLACEHOLDERS/contains` (lib.py:596-614)؛ queryهای store (بخش ۳)؛ `_run_units` از units (درایور استخر + چک‌پوینت)؛ ۶ builder و ۵ apply از stages (کال API فقط از داخل builderها)؛ بدون هیچ کال مستقیم مدل/شبکه در خود فایل.
+
+## بسته‌شدن PB-06 (PR #60)
+
+`_check_architecture` به هر دو گیت (استاندارد و light) اضافه شد: resolve همهٔ `depends_on` به layer/module تعریف‌شده (`unknown_dependency`)، یکتایی idها (`duplicate`)، رد خود-وابستگی (`self_dependency`) و چرخه با پوست‌کندن Kahn (`cycle`)؛ قانون جهت پرامپت (پایین‌تر وابسته به بالاتر) فقط **warning** است چون مرجع کانونی خودش infrastructure→domain (dependency inversion) دارد و باید معتبر بماند. پروب‌ها: `tests/test_pb06_arch_graph.py` (۱۰ پروب).
