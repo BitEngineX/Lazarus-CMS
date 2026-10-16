@@ -300,58 +300,54 @@ def _quick_converge(name: str, check, fixer, *, rounds_left: int, budget,
     return step, rounds_left, outcome
 
 
-def _run_runtime_agent_quick(project, *, ask, job) -> Step:
+def _run_runtime_agent_quick(project, *, ask, job, site_url: str = "") -> Step:
     """
     The owner's runtime agent, under the quick cap: 2 rounds, ≤4 calls, 240s.
 
-    The module arrives with T0 (Agent A merges the owner's code). Until then
-    the quick build runs without it and says so -- the definition of "done"
-    in quick is smoke green, and the agent is the bonus pass that proves
-    every route answers. Its calls go through a wrapped `ask` that refuses
-    after the fourth, and `max_rounds` is passed only when the entry point
-    accepts it. Whatever happens inside, the quick build is never blocked:
-    the outcome is a recorded step, not an exception.
+    Direct typed call (audit MRT-09): the old introspective adapter mapped
+    kwargs by name, never matched the real signature, caught the TypeError
+    and reported the corpse green -- and never registered the site URL, so
+    even a living agent had nothing to probe. Now the module's own `run` is
+    called with the project object, the URL is registered first, and every
+    outcome is an honest Step: failed when the site never answers, failed
+    when the agent crashes or reports errors, green only for a clean pass.
+    Whatever happens, the quick build is never blocked: the outcome is a
+    recorded step, not an exception.
     """
-    import inspect
-
-    from . import budget as budget_module
-
-    try:
-        from . import runtime_agent
-    except ImportError:
-        return Step("runtime_agent", True,
-                    "module not on main yet (T0 pending); skipped")
+    from . import budget as budget_module, runtime_agent
 
     stage = budget_module.StageBudget("runtime_agent", QUICK_AGENT_MAX_CALLS,
                                       QUICK_AGENT_MAX_SECONDS)
-    capped_ask = stage.wrap_ask(ask) if ask is not None else None
-    entry = next((getattr(runtime_agent, n) for n in
-                  ("run", "verify_and_fix", "ensure_site", "main")
-                  if callable(getattr(runtime_agent, n, None))), None)
-    if entry is None:
-        return Step("runtime_agent", True,
-                    "no callable entry point found; skipped")
-    kwargs: dict = {}
-    try:
-        params = inspect.signature(entry).parameters
-        for name, value in (("max_rounds", QUICK_AGENT_ROUNDS),
-                            ("rounds", QUICK_AGENT_ROUNDS),
-                            ("ask", capped_ask), ("job", job),
-                            ("project", project),
-                            ("src", Path(project.src))):
-            if name in params:
-                kwargs[name] = value
-    except (TypeError, ValueError):
-        pass
+
+    def _no_channel(*_a, **_k):
+        # Repair would fall back to the real ask_ai on a None channel; a
+        # probing-only agent must never spend hidden calls (audit MRT-09).
+        raise RuntimeError("no ask channel in this build: probing only")
+
+    capped_ask = stage.wrap_ask(ask) if ask is not None else _no_channel
+    if not site_url:
+        stage.degrade("runtime agent: no site URL registered; never ran")
+        return Step("runtime_agent", False,
+                    "no site URL: the agent never ran (unverified)")
+    runtime_agent.install_site(site_url)
     if job is not None:
         job.step("running the runtime agent (capped: 2 rounds, 4 calls)")
     try:
-        entry(**kwargs)
+        agent = runtime_agent.run(project, capped_ask, job=job,
+                                  max_rounds=QUICK_AGENT_ROUNDS)
     except Exception as exc:  # noqa: BLE001 -- a capped agent must not block
-        stage.degrade(f"runtime agent reported: {exc}")
-        return Step("runtime_agent", True,
-                    f"finished under the cap with a report: {exc}")
-    return Step("runtime_agent", True, "completed under the quick cap")
+        stage.degrade(f"runtime agent crashed: {exc}")
+        return Step("runtime_agent", False, f"crashed under the cap: {exc}")
+    finally:
+        runtime_agent.install_site("")
+    if not agent.get("ok"):
+        reason = "; ".join(agent.get("errors", []))[:300] or "no clean pass"
+        stage.degrade(f"runtime agent reported: {reason}")
+        return Step("runtime_agent", False,
+                    f"reported after {agent.get('rounds')} round(s): {reason}")
+    return Step("runtime_agent", True,
+                f"clean pass in {agent.get('rounds')} round(s), "
+                f"{len(agent.get('fixed', []))} file(s) fixed")
 
 
 def _build_quick(project, output_dir, *, job=None, ask=None,
@@ -454,7 +450,10 @@ def _build_quick(project, output_dir, *, job=None, ask=None,
             smoked = record(runtime.smoke_probe(src, job=job))
             if not smoked.ok:
                 budget.degrade(f"smoke probe: {smoked.detail}")
-            record(_run_runtime_agent_quick(project, ask=ask, job=job))
+            site_url = str(served.detail or "") \
+                if str(served.detail or "").startswith("http") else ""
+            record(_run_runtime_agent_quick(project, ask=ask, job=job,
+                                            site_url=site_url))
         else:
             budget.degrade(f"the server did not start: {served.detail}")
     elif published:

@@ -99,7 +99,7 @@ def _collect_endpoints() -> list[str]:
     return paths
 
 
-def run(project, ask, *, job=None) -> dict:
+def run(project, ask, *, job=None, max_rounds: int | None = None) -> dict:
     """
     Test the deployed site and repair failures.
 
@@ -111,6 +111,10 @@ def run(project, ask, *, job=None) -> dict:
     whole install job down before the session could reach LIVE (audit MRT-01).
     A wrong-typed argument is now refused at the boundary with a legible
     TypeError instead of a crash three frames deep.
+
+    `max_rounds` caps the probe/repair loop for callers with their own
+    budget -- the quick build passes its 2-round cap here (audit MRT-09);
+    the default stays MAX_ROUNDS.
 
     Returns {"ok": bool, "rounds": int, "fixed": [str], "errors": [str]}.
     """
@@ -126,12 +130,14 @@ def run(project, ask, *, job=None) -> dict:
         return {"ok": True, "rounds": 0, "fixed": [], "errors": [],
                 "reason": "no site URL registered"}
 
+    rounds = max_rounds if max_rounds and max_rounds > 0 else MAX_ROUNDS
+
     from .repair import Repair
     fixer = Repair(project, ask=ask, job=job)
     fixed: list[str] = []
     errors: list[str] = []
 
-    for round_num in range(1, MAX_ROUNDS + 1):
+    for round_num in range(1, rounds + 1):
         if job is not None and job.stopping:
             break
         if fixer.calls_left <= 0:
@@ -168,7 +174,7 @@ def run(project, ask, *, job=None) -> dict:
         _restart_site()
 
     return {"ok": len(fixed) > 0 or not errors,
-            "rounds": MAX_ROUNDS, "fixed": fixed, "errors": errors}
+            "rounds": rounds, "fixed": fixed, "errors": errors}
 
 
 def _repair_file(project_src: Path, relative: str, error_text: str,

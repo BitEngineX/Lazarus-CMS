@@ -64,7 +64,7 @@ GET یک مسیر؛ خروجی `(status_code, body)`؛ **خطای شبکه = sta
 **`_collect_endpoints() -> list[str]`** (خط ۸۹–۹۹)
 لیست ثابت شش مسیر: `/`، `/admin`، `/admin/login`، `/api/posts`، `/api/categories`، `/api/comments`. docstring می‌گوید «Grows with the blueprint» اما بدنه **هیچ رشدی از blueprint ندارد** — لیست هاردکد است (بخش ۷). ورودی ندارد؛ خروجی لیست تازه.
 
-**`run(project, ask, *, job=None) -> dict`** — قرارداد typed پس از فیکس MRT-01 (قبلاً `run(project_src: Path, ...)` در خط ۱۰۲–۱۵۴ نسخهٔ v5.13.3)
+**`run(project, ask, *, job=None, max_rounds: int | None = None) -> dict`** — قرارداد typed پس از فیکس MRT-01؛ سقف دورِ اختیاری پس از فیکس MRT-09 (quick مقدار ۲ را پاس می‌دهد؛ پیش‌فرض MAX_ROUNDS؛ خروجی نهایی هم `rounds` واقعی را می‌دهد نه همیشه ۸) (قبلاً `run(project_src: Path, ...)` در خط ۱۰۲–۱۵۴ نسخهٔ v5.13.3)
 حلقهٔ اصلی. ورودی: `project` = همان شیء پروژه‌ای که `toolchain.build` در دست دارد — هر چیزی با `.src` و `.program_path` (شکل `projects.Project`)؛ `ask` = کانال مدل (در quick: `capped_ask` سقف‌دار)؛ `job` برای `job.stopping`. خروجی (قرارداد خط ۱۰۶): `{"ok": bool, "rounds": int, "fixed": [str], "errors": [str]}` (و در حالت زودهنگام یک کلید `"reason"` اضافه). منطق گام‌به‌گام:
 1. اعتبارسنجی مرزی (پیش از هر چیز، حتی پیش از گیت `_site_url`): `getattr(project, "src", None)` خالی یا نبودن `.program_path` → `TypeError` خوانا با توضیح قرارداد — ورودیِ غلط (مثل Path خامِ wiring قدیمی) دیگر به `AttributeError` سه-فریم-داخل-Repair تبدیل نمی‌شود.
 2. `project_src = Path(project.src)`.

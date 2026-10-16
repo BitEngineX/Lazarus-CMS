@@ -16,15 +16,17 @@ test are the FC prompt's own:
 
 from __future__ import annotations
 
+import http.server
 import json
 import textwrap
+import threading
 from pathlib import Path
 
 import pytest
 
 from lazarus.engine.editor import Editor
 from lazarus.modules import budget, live_edit, quickbuild, runtime, \
-    session as S, toolchain
+    runtime_agent, session as S, toolchain
 
 
 class FakeJob:
@@ -339,6 +341,134 @@ def test_quick_build_reports_stage_telemetry(tmp_path, no_servers):
     assert telemetry["stage"] == "build"
     assert telemetry["seconds"] < toolchain.QUICK_MAX_SECONDS  # the benchmark
     assert {"calls", "retries", "seconds", "degraded"} <= set(telemetry)
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  The quick runtime agent is honest (audit MRT-09)
+# ══════════════════════════════════════════════════════════════════════
+#
+# The audit probe: the introspective adapter built kwargs that never matched
+# the real signature, the agent died on a TypeError, and the catch turned
+# the corpse into a green step ("finished under the cap with a report");
+# the site URL was never registered either, so even a live agent had
+# nothing to probe.
+
+class _ProbingSiteHandler(http.server.BaseHTTPRequestHandler):
+    """200 for everything, and a log of every path it was asked for."""
+
+    requests: list = []
+
+    def do_GET(self):
+        self.requests.append(self.path)
+        body = b"ok"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def _live_site():
+    """A real localhost server for the agent to probe; yields (url, stop)."""
+    _ProbingSiteHandler.requests = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0),
+                                             _ProbingSiteHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+
+    def stop():
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    return url, stop
+
+
+def test_quick_agent_really_probes_a_healthy_site(tmp_path, monkeypatch):
+    """
+    Serve a real local site, run the quick build: the agent must probe the
+    site's routes over HTTP and come back a clean pass -- not a green report
+    for a TypeError it swallowed.
+    """
+    url, stop_site = _live_site()
+    try:
+        def real_start(src, *, job=None, **kwargs):
+            return toolchain.Step("serve", True, url)
+
+        monkeypatch.setattr(runtime, "start", real_start)
+        project = _quick_project(tmp_path)
+        result = toolchain.build(project, tmp_path / "output", job=FakeJob(),
+                                 ask=None)
+
+        step = next(s for s in result["steps"] if s["name"] == "runtime_agent")
+        assert step["ok"] is True, step
+        assert len(_ProbingSiteHandler.requests) \
+            >= len(runtime_agent._collect_endpoints()), (
+                f"the agent never probed the site "
+                f"(requests: {_ProbingSiteHandler.requests})")
+    finally:
+        stop_site()
+        runtime_agent.install_site("")
+
+
+def test_quick_agent_reports_a_dead_site_instead_of_staying_green(
+        tmp_path, monkeypatch):
+    """
+    A site URL that answers nothing must not end in a green step. The agent
+    probes, the probes fail, and the step says so -- quick still ships, but
+    the report is the truth.
+    """
+    dead = "http://127.0.0.1:9/"  # discard port: refused instantly
+
+    def dead_start(src, *, job=None, **kwargs):
+        return toolchain.Step("serve", True, dead)
+
+    monkeypatch.setattr(runtime, "start", dead_start)
+    project = _quick_project(tmp_path)
+    result = toolchain.build(project, tmp_path / "output", job=FakeJob(),
+                             ask=None)
+
+    step = next(s for s in result["steps"] if s["name"] == "runtime_agent")
+    assert step["ok"] is False, step
+    assert "after 2 round" in step["detail"], (
+        "the quick 2-round cap did not reach the agent")
+
+
+def test_quick_agent_without_a_site_says_never_ran(tmp_path, monkeypatch):
+    """
+    A serve step that is not an HTTP URL (nothing to run) leaves the agent
+    with nothing to probe: the step must say it never ran -- not sit green.
+    """
+    monkeypatch.setattr(
+        runtime, "start",
+        lambda src, *, job=None, **kw: toolchain.Step("serve", True,
+                                                      "no backend/ to run"))
+    project = _quick_project(tmp_path)
+    result = toolchain.build(project, tmp_path / "output", job=FakeJob(),
+                             ask=None)
+
+    step = next(s for s in result["steps"] if s["name"] == "runtime_agent")
+    assert step["ok"] is False, step
+    assert "never ran" in step["detail"]
+
+
+def test_quick_agent_rounds_are_capped(tmp_path):
+    """The quick cap is 2 rounds: run() must accept and honor max_rounds."""
+    project = FakeProject(tmp_path)
+    runtime_agent.install_site("http://127.0.0.1:9/")
+
+    def refusing_ask(*a, **k):
+        raise RuntimeError("no ask channel: probing only")
+
+    try:
+        agent = runtime_agent.run(project, refusing_ask, max_rounds=2)
+        assert agent["rounds"] == 2
+        assert agent["ok"] is False
+    finally:
+        runtime_agent.install_site("")
 
 
 def test_standard_depth_never_takes_the_quick_path(tmp_path, no_servers,
