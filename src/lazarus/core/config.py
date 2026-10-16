@@ -282,6 +282,38 @@ class Config:
         self.data["password_hash"] = self.hash_password(password)
         self.save()
 
+    # ===== credential epoch (WEBCLI-05) =====
+
+    def credential_epoch(self) -> int:
+        """
+        The server-side revocation counter for sessions.
+
+        A session records the epoch it was minted under; a request whose
+        session stamps an older one is dead. Stored in the config file, so
+        the revocation survives a restart instead of living only in the
+        process that performed it.
+        """
+        return int(self.data.get("credential_epoch", 0))
+
+    def bump_credential_epoch(self) -> int:
+        """Revoke every session minted under an older epoch. Persists."""
+        self.data["credential_epoch"] = self.credential_epoch() + 1
+        self.save()
+        return self.data["credential_epoch"]
+
+    def rotate_secret_key(self) -> str:
+        """
+        Re-key the session signer.
+
+        Every cookie signed with the previous key now fails its signature
+        and reads as an empty session -- cryptographic revocation for the
+        stolen-cookie case, stronger than any check the app can run. The
+        new key is persisted, so a restart keeps the revocation.
+        """
+        self.data["secret_key"] = secrets.token_hex(32)
+        self.save()
+        return self.data["secret_key"]
+
     def complete_setup(self, new_username, new_password):
         """Called after first-time setup is verified."""
         self.data["username"] = new_username
