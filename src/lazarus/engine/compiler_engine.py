@@ -1695,6 +1695,48 @@ def _finish(drafts: list[dict]) -> list[dict]:
     return finished
 
 
+# CMP-INP-006: every container the compiler iterates. The structural gate
+# walks exactly these, so a poisoned item is reported by JSON Pointer at the
+# door instead of surfacing as an AttributeError sixty lines into building
+# symbols -- where --lenient's promise ("the errors surface in the generated
+# code, not here") turns into an internal traceback the runner cannot show.
+_STRUCTURAL_CONTAINERS: tuple[tuple[str, ...], ...] = (
+    ("enums",), ("classes",), ("use_cases",),
+    ("data_model", "tables"), ("ui", "screens"), ("api", "endpoints"),
+    ("architecture", "layers"), ("architecture", "modules"),
+    ("design_context", "actors"), ("design_context", "capabilities"),
+)
+
+
+def _structural_gate(bp: dict) -> list[str]:
+    """
+    The shape check a compile cannot survive without (CMP-INP-006).
+
+    Returns problems as JSON Pointers ("`/enums/0` must be an object, got
+    str"). Validation judges a well-shaped design; this judges the shape
+    itself, because the compiler's loops iterate these containers
+    unconditionally and a string where a dict belongs is a crash, not a
+    design opinion.
+    """
+    problems: list[str] = []
+    for path in _STRUCTURAL_CONTAINERS:
+        node: object = bp
+        for part in path:
+            node = node.get(part) if isinstance(node, dict) else None
+        if node is None:
+            continue
+        pointer = "/" + "/".join(path)
+        if not isinstance(node, list):
+            problems.append(f"{pointer} must be a list, "
+                            f"got {type(node).__name__}")
+            continue
+        for index, item in enumerate(node):
+            if not isinstance(item, dict):
+                problems.append(f"{pointer}/{index} must be an object, "
+                                f"got {type(item).__name__}")
+    return problems
+
+
 def compile_blueprint(bp: dict, *, profile_name: str = profiles.DEFAULT,
                       strict: bool = True, depth: str = "standard",
                       blueprint_path: str | None = None) -> dict:
@@ -1717,6 +1759,19 @@ def compile_blueprint(bp: dict, *, profile_name: str = profiles.DEFAULT,
         the API only (no React frontend, no admin panel).
     """
     profile = profiles.get(profile_name)
+
+    # CMP-INP-006: BEFORE validation, because the validator itself iterates
+    # these containers and a string where a dict belongs would crash it.
+    # Lenient forgives validation ERRORS -- never a shape the compiler's own
+    # loops cannot iterate. The gate raises CompileError, the one diagnostic
+    # the runner shows instead of a stack.
+    structural = _structural_gate(bp)
+    if structural:
+        raise CompileError(
+            "the blueprint is structurally malformed and cannot be compiled "
+            "(lenient forgives validation errors, not broken shapes): "
+            + "; ".join(structural[:5]))
+
     report = validate(bp)
     if strict and report.get("error_count"):
         first = [i["detail"] for i in report.get("issues", [])
