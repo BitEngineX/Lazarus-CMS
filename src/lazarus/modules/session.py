@@ -591,6 +591,17 @@ class Session:
                             labels=_QUICK_PROPOSAL_LABELS_FA),
                         language=self.language,
                         should_stop=lambda: job.stopping)
+                    if proposal.get("quick_stopped"):
+                        # PB-10: the stop landed before or during the one
+                        # call -- the engine polled it and persisted nothing,
+                        # so the honest landing is the same as the standard
+                        # depth's: back to idle, start over. (A stop that
+                        # arrives after the save carries no marker: the
+                        # document is complete on disk and the normal
+                        # landing below is the truthful one.)
+                        self._settle(IDLE)
+                        return self._say(self._text("stopped") + "\n"
+                                         + self._text("proposal_retry"))
                     # quick saves a complete document by design -- even the
                     # degrade path writes a full rule-based skeleton -- so a
                     # stop that lands mid-call has nothing half-written to

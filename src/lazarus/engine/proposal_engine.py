@@ -1150,6 +1150,9 @@ def quick(description: str, *, data: dict | None = None,
         if progress:
             progress(message)
 
+    def stopped() -> bool:
+        return bool(should_stop and should_stop())
+
     budget = budget or Budget.quick()
     meter = budget.meter("proposal").start()
 
@@ -1163,6 +1166,18 @@ def quick(description: str, *, data: dict | None = None,
     # "it stopped telling me where the work is".
     say("[1/3] drafting the proposal (one call)...")
 
+    # PB-10: the cancellation parameter used to be dead weight -- a stop
+    # registered before the call still bought the call and saved the
+    # document. The stop is now polled at every edge that costs or
+    # mutates: before the charge, after the call returns, and before the
+    # persist. A stopped run returns `quick_stopped: True` and writes
+    # nothing to disk; the caller lands the user honestly.
+    if stopped():
+        data["quick_stopped"] = True
+        say("  [quick] stopped by request - nothing was called or saved")
+        return data
+
+    stopped_mid_call = False
     try:
         # Card 0 (CORE-PERSIST-005/006): one atomic reserve BEFORE anything
         # is sent -- the spec's one logical proposal call, schema retry
@@ -1181,25 +1196,42 @@ def quick(description: str, *, data: dict | None = None,
                 "Reply with one JSON object only.",
                 want="object", attempts=2, max_tokens=_QUICK_MAX_TOKENS,
             )
-            brief_raw = raw.get("brief") if isinstance(raw, dict) else None
-            if not isinstance(brief_raw, dict):
-                # Schema-level corrective retry: exactly one, and only for a
-                # reply whose shape is wrong -- never a content rewrite.
-                # (The extra physical send it causes is metered by the
-                # reservation itself -- no manual retry charge here, Card 0
-                # counts every physical attempt exactly once.)
-                raw = ask_json(
-                    _quick_prompt(description, language)
-                    + "\n\nYour previous reply was missing the required "
-                    '"brief" object. Return ONLY the JSON object with '
-                    '"brief" and "answers".',
-                    "You are a decisive technical consultant. "
-                    "Reply with one JSON object only.",
-                    want="object", attempts=1, max_tokens=_QUICK_MAX_TOKENS,
-                )
+            # PB-10: the call itself could not be unspent, but if the run
+            # is over there is no corrective retry, no gates theatre, no
+            # persist.
+            if stopped():
+                stopped_mid_call = True
+            else:
+                brief_raw = (raw.get("brief")
+                             if isinstance(raw, dict) else None)
+                if not isinstance(brief_raw, dict):
+                    # Schema-level corrective retry: exactly one, and only
+                    # for a reply whose shape is wrong -- never a content
+                    # rewrite. (The extra physical send it causes is metered
+                    # by the reservation itself -- no manual retry charge
+                    # here, Card 0 counts every physical attempt exactly
+                    # once.)
+                    raw = ask_json(
+                        _quick_prompt(description, language)
+                        + "\n\nYour previous reply was missing the required "
+                        '"brief" object. Return ONLY the JSON object with '
+                        '"brief" and "answers".',
+                        "You are a decisive technical consultant. "
+                        "Reply with one JSON object only.",
+                        want="object", attempts=1, max_tokens=_QUICK_MAX_TOKENS,
+                    )
+                    if stopped():
+                        stopped_mid_call = True
+                    else:
+                        brief_raw = (raw.get("brief")
+                                     if isinstance(raw, dict) else None)
         finally:
             lib.clear_call_reservation()
-        brief_raw = raw.get("brief") if isinstance(raw, dict) else None
+        if stopped_mid_call:
+            meter.degrade("stopped by request mid-call - nothing saved")
+            say("  [quick] stopped by request - nothing was saved")
+            data["quick_stopped"] = True
+            return data
         if not isinstance(brief_raw, dict):
             raise AIError(
                 "quick proposal: 'brief' was not a JSON object")
@@ -1240,6 +1272,11 @@ def quick(description: str, *, data: dict | None = None,
     meter.stop()
     budget.save()
     if save:
+        if stopped():
+            # The last gate before the mutation lands on disk (PB-10): a
+            # stop that arrived during the free local steps still wins.
+            data["quick_stopped"] = True
+            return data
         save_proposal(data, path)
     return data
 

@@ -436,3 +436,8 @@ opening از `program = projects.read_json(project.program_path, default={})` (�
 > نویسنده: عامل STATE · PR: agent/state/pb02-atomic-apply-change
 
 شاخهٔ change در `_run_proposal` اکنون نتیجهٔ `apply_change` را می‌خواند (`change_report`): `ok:false` (خارج از stop) یعنی `raise lib.AIError(report["error"])` → فرود خطای موجود job (settle PROPOSAL_REVIEW + FAILED با متن خطا) و `save_proposal` هرگز اجرا نمی‌شود — proposal تأییدشده روی دیسک معتبر می‌ماند. شاخهٔ stop دست‌نخورده است.
+## به‌روزرسانی STATE — PB-10: فرود quick متوقف‌شده (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/pb10-quick-stop
+
+شاخهٔ quick در `_run_proposal` پس از بازگشت `proposal_engine.quick()` نشان `quick_stopped` را می‌بیند و به‌جای گیت PROPOSAL_REVIEW برای سندی که هرگز نوشته نشد، به IDLE + پیام «متوقف/دوباره بفرست» می‌نشیند (هم‌سان با فرود استاندارد). کامنت قدیمی «quick همیشه سند کامل ذخیره می‌کند» اکنون به صراحت برای مسیر غیر-stop معتبر است.
