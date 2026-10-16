@@ -225,3 +225,7 @@ Docstring ماژول (۱–۸): «Seven `_check_*` passes resolve every type, re
 ## بسته‌شدن PB-07 (PR #61)
 
 در `_check_api_and_flows`: هر call صفحه parse می‌شود (`_parse_call` — ناموفق → `malformed_call` روی unit صفحه)؛ شکل روت‌ها با `_route_shape` نرمال می‌شود (`<slug>`/`{id}`/`:id` همه «یک پارامتر اینجا») و در برابر رجیستری endpointها resolve می‌شود (نیست → `unknown_endpoint`). گیت light هم همان چک را می‌گیرد. پروب‌ها: `tests/test_pb07_ui_calls.py` (۷ پروب).
+
+## ارجاع actor (PB-08 — PR #62)
+
+در `_check_api_and_flows`: ارجاع actor صفحه/use-case به design_context.actors resolve می‌شود؛ نامعلوم → `unknown_actor`.

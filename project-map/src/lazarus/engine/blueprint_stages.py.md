@@ -340,3 +340,7 @@
   - `src/lazarus/engine/__init__.py`-محور مصرف‌کنندگان غیرمستقیم: `modules/session.py` (dispatch بر اساس build_depth)، `modules/quickbuild.py` (ناحیهٔ build سریع).
   - تست‌ها: `tests/test_quick_stage_notes.py` (برچسب‌های ۴ بیتی quick)، `tests/test_engine_selftest.py` و selftest داخلی (`engine/test_runner.py`) که prompt rendering و shapes را چک می‌کنند.
 - **این فایل چه چیزهایی را فراخوانی می‌کند:** `ask_json` و `AIError` از `engine/lib.py` (نقطهٔ یگانهٔ تماس API)؛ `iter_items` از `proposal_engine`؛ queryهای `blueprint_store` (`class_by_id/classes_of/entity_classes`)؛ helperهای `blueprint_units` (`_clean/_ident/_as_list/_str_list/_context_block/_architecture_block/_class_roster/_enum_roster/_method_roster/_notes_block/_TYPE_RULE`). خروجی‌ها مصرف `compiler_engine` و `assembler` می‌شوند (قرارداد «cannot tell a quick run happened»).
+
+## بسته‌شدن PB-08 (PR #62)
+
+`_quick_capabilities(quick_map, reasons, actors)` به‌جای "user" ثابت به actor اصلیِ نقشه می‌بندد؛ `_check_api_and_flows` هر ارجاع actor روی screenها و use_caseها را به `design_context.actors` resolve می‌کند (`unknown_actor`؛ actor خالی بی‌موضوع این چک است). فیکسچر selftest فهرست actorsای که use_caseهایش همیشه فرض می‌کردند گرفت. پروب‌ها: `tests/test_pb08_actor_binding.py` (۶ پروب).
