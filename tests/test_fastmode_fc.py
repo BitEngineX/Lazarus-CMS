@@ -343,7 +343,13 @@ def test_quick_build_repairs_when_the_fix_lands(tmp_path, no_servers):
 
     assert result["ok"] is True
     assert result["degraded"] is False
-    assert no_servers["start"] == 1 and no_servers["smoke"] == 1
+    # MRT-10: the agent now restarts through the official lifecycle. Here the
+    # fixture's URL serves nothing, so the agent's probes fail with status 0
+    # and every capped round ends in a stop+start attempt at healing it --
+    # the build's own serve (1) plus one restart per round.
+    assert no_servers["start"] == 1 + toolchain.QUICK_AGENT_ROUNDS
+    assert no_servers["stop"] == toolchain.QUICK_AGENT_ROUNDS
+    assert no_servers["smoke"] == 1
     outcome = (result.get("repairs") or {}).get("import") or {}
     assert "backend/broken.py" in (outcome.get("fixed") or [])
 
