@@ -434,3 +434,7 @@ route ریشهٔ اپ output (`GET /`) دیگر `is_file()` symlink-دنبال�
 ## ۱۲) بسته‌شدن WEBCLI-08 (PR #50)
 
 `LoginGuard` محدودشده شد: `GUARD_MAX_IDENTITIES = 512` + `_evict_overflow` (حذف کم‌فعال‌ترین هویت بعد از prune)، `GUARD_FLUSH_SECONDS = 5` با `_flush` debounce (record → dirty + checkpoint در پنجره؛ is_limited → flush تنبل؛ reset → checkpoint فوری). ثابت‌های `GLOBAL_LOGIN_MAX = 32` و allowlist `trusted_proxies` از WEBCLI-03 (PR #47) پابرجاست. رگرسیون: `tests/test_webcli08_guard_bounds.py` (۵ پروب).
+
+## ۱۳) بسته‌شدن WEBCLI-07 (PR #53)
+
+`_canonical_origin` (اعتبارسنجی scheme://host[:port]؛ junk → خالی)، پارامتر سوم `admin_frame_origins(host, port, public_origin)` (تنظیم‌شده → تنها همان ancestor) و `start_output_app` که `public_output_origin`/`public_admin_origin` را از config می‌خواند و URL برمی‌گرداند. رگرسیون: `tests/test_webcli07_public_origins.py`.

@@ -163,6 +163,12 @@ class Config:
             # outside this list is throttled by its own socket address no
             # matter what its header claims.
             "trusted_proxies": ["127.0.0.1", "::1"],
+            # WEBCLI-07: a deployment behind a reverse proxy names its own
+            # canonical origins here (https included). Empty means the
+            # automatic localhost/LAN heuristics. Values validate as
+            # scheme://host[:port]; junk degrades to empty in the web layer.
+            "public_admin_origin": "",
+            "public_output_origin": "",
             # "quick" is the default depth: a build that answers in minutes and
             # can be repeated is what keeps a user in the loop at all. "standard"
             # (React frontend, npm, the full profile) is the deliberate upgrade,

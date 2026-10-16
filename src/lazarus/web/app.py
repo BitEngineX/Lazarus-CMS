@@ -661,16 +661,41 @@ def create_output_app(output_dir, frame_ancestors=None):
     return app
 
 
-def admin_frame_origins(host, port):
+def _canonical_origin(value):
+    """WEBCLI-07: validate a deployment-provided public origin.
+
+    Accepts http/https scheme + hostname (port optional); anything else --
+    junk, wrong scheme, empty -- degrades to "", which means the automatic
+    localhost/LAN behavior. A CSP ancestor built from an unvalidated string
+    would be worse than no ancestor at all.
+    """
+    if not value or not isinstance(value, str):
+        return ""
+    parsed = urlparse(value.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return ""
+    origin = f"{parsed.scheme}://{parsed.hostname}"
+    if parsed.port:
+        origin += f":{parsed.port}"
+    return origin
+
+
+def admin_frame_origins(host, port, public_origin=""):
     """The origins the admin plane answers on, for the output CSP.
 
     Loopback gets both spellings because a browser treats localhost and
     127.0.0.1 as different origins. A concrete host argument (a LAN IP, a
     container name) is added as-is; 0.0.0.0 means "every interface", which
-    is not an origin a browser can name -- loopback still works for the
-    local preview, and a remote deployment that wants remote framing names
-    itself in a future config key, not here.
+    is not an origin a browser can name.
+
+    WEBCLI-07: a deployment behind a reverse proxy names itself in the
+    `public_admin_origin` config key -- that exact origin (https included)
+    is the one ancestor, because the browser sees the proxy, not the bind
+    address. Junk values never reach this function: start_output_app
+    passes the validated form only.
     """
+    if public_origin:
+        return [public_origin]
     if not port:
         return None
     hosts = ["localhost", "127.0.0.1"]
@@ -692,17 +717,23 @@ def start_output_app(config, *, host="127.0.0.1", admin_port=0) -> str:
     origin. Zero (or unset) keeps the historical un-embeddable policy.
     """
     from ..modules import runtime  # local: pulls the toolchain stack lazily
+    # WEBCLI-07: a deployment names its own origins in the config; both
+    # keys validate (scheme + host) and degrade to the automatic behavior
+    # when absent or junk.
+    public_output = _canonical_origin(config.data.get("public_output_origin"))
+    public_admin = _canonical_origin(config.data.get("public_admin_origin"))
     try:
         port = runtime.free_port(*OUTPUT_PORT_RANGE)
     except RuntimeError:
         return ""
     output_app = create_output_app(
-        config.output_dir, frame_ancestors=admin_frame_origins(host, admin_port))
+        config.output_dir,
+        frame_ancestors=admin_frame_origins(host, admin_port, public_admin))
     threading.Thread(
         target=lambda: output_app.run(host=host, port=port, debug=False,
                                       use_reloader=False),
         daemon=True, name="lazarus-output").start()
-    return f"http://localhost:{port}/"
+    return public_output or f"http://localhost:{port}/"
 
 
 def create_app():
