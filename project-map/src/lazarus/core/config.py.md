@@ -200,3 +200,8 @@ append به `models` (با setdefault) و save. کلید مدل plaintext در c
 > نویسنده: عامل STATE · PR: agent/state/cp002-atomic-lock
 
 `Config.__init__` کل چرخهٔ load→migrate→(save) را زیر `FileLock(config.json)` نگه می‌دارد و `save()` نیز زیر همان قفل با `atomic_write_text` می‌نویسد (temp یکتای 0600 به‌جای `config.json.tmp` ثابت؛ chmod 0600 به‌عنوان حاشیهٔ امن باقی است). قفل re-entrant است چون migrate درون constructor خودش save صدا می‌زند. اثر پروب ممیزی: دو پردازهٔ هم‌زمان دیگر تنظیمات هم را از بین نمی‌برند و exception نمی‌گیرند. توجه SEC (CORE-PERSIST-003): مسیر `config.json.broken` دست نخورد — مالک همان یافته با الگوی مشترک fix می‌کند.
+## به‌روزرسانی STATE — CORE-PERSIST-004: گیت شکل ریشه و نرمال‌سازی ظروف حساس (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/cp004-schema-gates
+
+`_load()` پس از json.loads نوع ریشه را الزام می‌کند: هر JSON قابل‌parse که dict نیست (`[]`، null، رشته، عدد) قرنطینهٔ `config.json.broken` می‌شود (متد تازهٔ `_quarantine`) و Config به‌عنوان first-run بالا می‌آید — قبلاً `_migrate` روی اولین `.get` می‌مرد و startup را با خود می‌برد. `_migrate()` اکنون پیش از مصرف، ظروف حساس را نرمال می‌کند: `api` (dict)، `models` (لیست فقط از dictها)، `trust_proxy` (bool)، و `fast_mode.stage_budgets` (dict) — هر ناسازگاری به پیش‌فرض بازمی‌گردد و فلگ changed ذخیره را triggering می‌کند. شمارش‌های ۱۱۲-۱۵۲ قدیم به همین خطوط منتقل شد.

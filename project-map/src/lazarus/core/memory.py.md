@@ -151,3 +151,8 @@ docstring کلاس (خطوط ۱۶–۱۹): `Persistent memory - stores conversat
 > نویسنده: عامل STATE · PR: agent/state/cp002-atomic-lock
 
 `_atomic_write` اکنون از `core/atomic.py:atomic_write_text` می‌گذرد (temp یکتای 0600 با mkstemp + os.replace — نام ثابت `conversations.json.tmp` حذف شد) و `save_message`/`save_fact`/`clear` کل read-modify-write را زیر `FileLock` فایل-محور (`<file>.lock` + fcntl.flock) نگه می‌دارند — به‌علاوهٔ `_LOCK` قدیمی همین پردازه. اثر پروب ممیزی: دو پردازهٔ هم‌زمان دیگر نه FileNotFoundError می‌گیرند و نه پیام دیگری را گم می‌کنند (آزمون چندپردازه‌ای واقعی با rendezvous در tests/test_atomic_persistence.py). پروندهٔ نهایی از بدو تولید 0600 است (سمت SEC/CORE-PERSIST-001: مهاجرت فایل‌های موجود و mode دایرکتوری هنوز مالک جدا دارد).
+## به‌روزرسانی STATE — CORE-PERSIST-004: گیت رکورد facts (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/cp004-schema-gates
+
+`_load_facts()` فقط رکوردهای خوش‌فرم را برمی‌گرداند (`isinstance(v, dict) and "value" in v`) — `{"bad": "not-a-record"}` دیگر `get_all_facts` را با TypeError نمی‌کشد؛ رکوردهای بد حذف و رکوردهای خوب نگه داشته می‌شوند و save_fact بعدی مجموعهٔ پاک‌شده را persist می‌کند. ریشهٔ غیر-dict → `{}`. گت‌های `get_fact`/`get_all_facts` دیگر index ناامن ندارند.
