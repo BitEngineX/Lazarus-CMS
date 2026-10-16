@@ -1,5 +1,8 @@
 """Memory - persistent storage for conversations and knowledge"""
 import json
+import logging
+import os
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -11,6 +14,15 @@ from pathlib import Path
 # them all within this process.
 _LOCK = threading.Lock()
 
+# CORE-PERSIST-001: conversations and facts can hold private material, so
+# everything under ~/.lazarus/memory is user-only -- directory 0o700, data/
+# backup/temp files 0o600 -- enforced on creation AND migrated on every
+# startup, independent of the process umask.
+_PRIVATE_DIR_MODE = 0o700
+_PRIVATE_FILE_MODE = 0o600
+
+log = logging.getLogger(__name__)
+
 
 class Memory:
     """
@@ -20,9 +32,27 @@ class Memory:
 
     def __init__(self):
         self.base_dir = Path.home() / ".lazarus" / "memory"
-        self.base_dir.mkdir(parents=True, exist_ok=True)
+        # mkdir's `mode` is masked by the process umask, so an explicit chmod
+        # is the only real guarantee of 0o700 -- including for a directory an
+        # older version may have created world-readable (0755).
+        self.base_dir.mkdir(parents=True, exist_ok=True, mode=_PRIVATE_DIR_MODE)
+        self._enforce_private_mode(self.base_dir, _PRIVATE_DIR_MODE)
         self.conversations_file = self.base_dir / "conversations.json"
         self.facts_file = self.base_dir / "facts.json"
+        # Startup migration: files left by older versions carry 0o644
+        # (conversations.json / facts.json plus their .broken/.tmp siblings).
+        for legacy in sorted(self.base_dir.glob("*.json*")):
+            self._enforce_private_mode(legacy, _PRIVATE_FILE_MODE)
+
+    @staticmethod
+    def _enforce_private_mode(path, mode):
+        """chmod `path` to `mode`, tolerating filesystems that refuse it."""
+        if os.name != "posix":
+            return
+        try:
+            path.chmod(mode)
+        except OSError as exc:
+            log.warning("could not enforce mode %o on %s: %s", mode, path, exc)
 
     def _load_json(self, path, default):
         """
@@ -41,7 +71,7 @@ class Memory:
         except (OSError, ValueError):
             backup = path.with_suffix(path.suffix + ".broken")
             try:
-                backup.write_text(path.read_text("utf-8"), "utf-8")
+                self._private_write_text(backup, path.read_text("utf-8"))
             except OSError:
                 pass
             return default
@@ -50,12 +80,35 @@ class Memory:
         data = self._load_json(self.conversations_file, [])
         return data if isinstance(data, list) else []
 
+    def _private_write_text(self, path, text):
+        """Atomically write `text` to `path` with mode 0o600, umask-proof.
+
+        mkstemp creates the temp inside `path.parent` (same filesystem, so the
+        rename stays atomic) already at 0o600, and the renamed destination
+        inherits that mode -- private history is never briefly world-readable,
+        neither as the temp nor as the final file (CORE-PERSIST-001).
+        """
+        fd, tmp_name = tempfile.mkstemp(
+            dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+                tmp.write(text)
+            os.replace(tmp_name, path)
+        except BaseException:
+            # cleanup must also cover KeyboardInterrupt/SystemExit: a leftover
+            # temp is harmless (0o600, .json*.tmp), but tidiness is free here.
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
     def _atomic_write(self, path, data):
-        """Write via a temp file + rename, so a crash mid-write can never
-        leave a truncated JSON behind -- the same pattern config.py uses."""
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
-        tmp.replace(path)
+        """Write via a unique temp file + rename, so a crash mid-write can
+        never leave a truncated JSON behind -- the same pattern config.py
+        uses, now with a 0o600 umask-proof temp (CORE-PERSIST-001)."""
+        self._private_write_text(
+            path, json.dumps(data, indent=2, ensure_ascii=False))
 
     def _load_facts(self):
         data = self._load_json(self.facts_file, {})
