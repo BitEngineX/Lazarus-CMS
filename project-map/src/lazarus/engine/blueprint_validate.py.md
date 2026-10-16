@@ -221,3 +221,7 @@ Docstring ماژول (۱–۸): «Seven `_check_*` passes resolve every type, re
 ## بسته‌شدن PB-06 (PR #60)
 
 `_check_architecture` به هر دو گیت (استاندارد و light) اضافه شد: resolve همهٔ `depends_on` به layer/module تعریف‌شده (`unknown_dependency`)، یکتایی idها (`duplicate`)، رد خود-وابستگی (`self_dependency`) و چرخه با پوست‌کندن Kahn (`cycle`)؛ قانون جهت پرامپت (پایین‌تر وابسته به بالاتر) فقط **warning** است چون مرجع کانونی خودش infrastructure→domain (dependency inversion) دارد و باید معتبر بماند. پروب‌ها: `tests/test_pb06_arch_graph.py` (۱۰ پروب).
+
+## بسته‌شدن PB-07 (PR #61)
+
+در `_check_api_and_flows`: هر call صفحه parse می‌شود (`_parse_call` — ناموفق → `malformed_call` روی unit صفحه)؛ شکل روت‌ها با `_route_shape` نرمال می‌شود (`<slug>`/`{id}`/`:id` همه «یک پارامتر اینجا») و در برابر رجیستری endpointها resolve می‌شود (نیست → `unknown_endpoint`). گیت light هم همان چک را می‌گیرد. پروب‌ها: `tests/test_pb07_ui_calls.py` (۷ پروب).
