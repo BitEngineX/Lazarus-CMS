@@ -349,6 +349,16 @@ def validate_instruction(inst: object) -> list[str]:
         if not isinstance(values, list):
             problems.append(f"{field} must be a list")
             continue
+        # ISA-VAL-008: every element must be an address STRING before it is
+        # deduplicated, sorted or parsed -- set()/sorted() on a mixed list
+        # raised TypeError and took the whole validator down, turning "all
+        # the problems, as a list" into a crash on hostile input.
+        strays = [v for v in values if not isinstance(v, str)]
+        if strays:
+            problems.append(
+                f"{field} must contain only address strings, got "
+                + ", ".join(repr(v) for v in strays))
+            continue
         if len(set(values)) != len(values):
             problems.append(f"{field} repeats an address")
         if values != sorted(values):
@@ -391,6 +401,14 @@ def validate_instruction(inst: object) -> list[str]:
         problems.append("depends_on must be a list of instruction addresses")
     elif inst["depends_on"] != sorted(inst["depends_on"]):
         problems.append("depends_on is not sorted")
+
+    # ISA-VAL-008: the cost estimate is a boundary input too -- a bool is an
+    # int subclass, so it needs its own guard, and a negative estimate is a
+    # lie in the cost report, not an edge case to trust.
+    cost = inst["est_tokens"]
+    if isinstance(cost, bool) or not isinstance(cost, int) or cost < 0:
+        problems.append(
+            f"est_tokens must be a non-negative integer, got {cost!r}")
 
     problems.extend(_validate_prompt_plan(inst, op))
     problems.extend(_validate_test(inst.get("test")))
