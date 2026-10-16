@@ -99,18 +99,35 @@ def _collect_endpoints() -> list[str]:
     return paths
 
 
-def run(project_src: Path, ask, *, job=None) -> dict:
+def run(project, ask, *, job=None) -> dict:
     """
     Test the deployed site and repair failures.
 
+    The typed contract: `project` is the same project object `toolchain.build`
+    already holds -- anything with `.src` and `.program_path` (the
+    `projects.Project` shape). The first wiring passed a bare `Path` here and
+    derived Repair's argument from `parent.parent`, which blew up inside
+    `Repair.__init__` with 'PosixPath has no attribute src' and dragged the
+    whole install job down before the session could reach LIVE (audit MRT-01).
+    A wrong-typed argument is now refused at the boundary with a legible
+    TypeError instead of a crash three frames deep.
+
     Returns {"ok": bool, "rounds": int, "fixed": [str], "errors": [str]}.
     """
+    src = getattr(project, "src", None)
+    if src is None or not hasattr(project, "program_path"):
+        raise TypeError(
+            "runtime_agent.run() expects the project object (with .src and "
+            f".program_path), got {type(project).__name__}; a bare Path used "
+            "to crash inside Repair and abort the install before LIVE")
+    project_src = Path(src)
+
     if not _site_url:
         return {"ok": True, "rounds": 0, "fixed": [], "errors": [],
                 "reason": "no site URL registered"}
 
     from .repair import Repair
-    fixer = Repair(project_src.parent.parent, ask=ask, job=job)
+    fixer = Repair(project, ask=ask, job=job)
     fixed: list[str] = []
     errors: list[str] = []
 

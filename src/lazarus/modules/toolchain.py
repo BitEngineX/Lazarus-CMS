@@ -801,18 +801,35 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True
                             _state = _rt.status(src)
                             if _state["running"]:
                                 runtime_agent.install_site(_state["url"])
-                            agent = runtime_agent.run(
-                                src, ask, job=job)
-                            repairs["runtime_agent"] = {
-                                "ok": agent["ok"],
-                                "fixed": agent.get("fixed", []),
-                                "reason": "; ".join(agent.get("errors", []))[:500],
-                            }
-                            if agent.get("fixed"):
-                                _log(job, "  runtime agent fixed: "
-                                     + ", ".join(agent["fixed"]))
-                                # Re-probe after the agent's repairs.
-                                record(runtime.smoke_probe(src, job=job))
+                            try:
+                                agent = runtime_agent.run(
+                                    project, ask, job=job)
+                            except Exception as exc:  # noqa: BLE001
+                                # The agent is the last verification pass, not
+                                # a gate. An unexpected crash here used to
+                                # escape build() and kill the install job with
+                                # the site already serving, so the session
+                                # never reached LIVE (audit MRT-01). The crash
+                                # is recorded honestly instead of swallowed.
+                                repairs["runtime_agent"] = {
+                                    "ok": False, "fixed": [],
+                                    "reason": f"runtime agent crashed: {exc}"[:500],
+                                }
+                                _log(job, "  runtime agent crashed and was "
+                                          "recorded as a failed verification: "
+                                          f"{exc}")
+                            else:
+                                repairs["runtime_agent"] = {
+                                    "ok": agent["ok"],
+                                    "fixed": agent.get("fixed", []),
+                                    "reason": "; ".join(
+                                        agent.get("errors", []))[:500],
+                                }
+                                if agent.get("fixed"):
+                                    _log(job, "  runtime agent fixed: "
+                                         + ", ".join(agent["fixed"]))
+                                    # Re-probe after the agent's repairs.
+                                    record(runtime.smoke_probe(src, job=job))
         else:
             _log(job, "not publishing: the backend does not import, so the "
                       "site would answer no data")
@@ -823,8 +840,13 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True
     # its own retries in each instruction's `attempts` field.
     if repairs:
         program = projects.read_json(project.program_path, default={}) or {}
+        # `ok` rides along with fixed/reason: every outcome dict here carries
+        # it, and a restart or an audit should see that a recorded repair
+        # actually converged -- the runtime agent's verdict especially, which
+        # is the last verification pass the build makes (audit MRT-01/MRT-10).
         program["repairs"] = {
-            k: {"fixed": v.get("fixed", []) if isinstance(v, dict) else [],
+            k: {"ok": bool(v.get("ok", False)) if isinstance(v, dict) else False,
+                "fixed": v.get("fixed", []) if isinstance(v, dict) else [],
                 "reason": v.get("reason", "") if isinstance(v, dict) else ""}
             for k, v in repairs.items() if isinstance(v, dict)
         }
