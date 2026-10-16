@@ -420,3 +420,11 @@
 - `lib.contains` / `lib.PLACEHOLDERS` — گیت‌ها و پاک‌سازی out_of_scope (۲۵۴، ۲۷۸، ۲۸۴، ۲۹۰، ۴۴۸، ۱۳۰۰).
 - `.intake.detect_language` — فقط در مسیر fallback quick (۱۱۰۶).
 - مصرف‌کنندهٔ فیزیکی خروجی: `proposal.json` و `proposal.md` در workspace پروژه (`paths.workspace()`).
+
+---
+
+## به‌روزرسانی STATE — کارت ۰: رزرو اتمی در quick() (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/budget-contract
+
+`quick()` (بخش «the spend و API در 1153-1206 فعلی») به‌جای `meter.charge()` اکنون `budget.reserve_call("proposal")` می‌سازد — رزرو اتمی پیش از هر send (CORE-PERSIST-005) — و آن را با `lib.set_call_reservation()` روی thread می‌گذارد؛ هر دو `ask_json` (اصلی و schema-retry) درون همان رزرو در `try/finally` اجرا می‌شوند و `clear_call_reservation()` همیشه پاک می‌کند. اثر: هر تلاش فیزیکی (parse retry و transport retry) پیش از send گیت می‌شود (total cap تمام → صفر HTTP و مسیر skeleton)، در `attempts`/`retries` متر صادقانه شمرده می‌شود و timeout HTTP به زمان باقی‌مانده محدود است. شمارش دستی `count_retry()` schema-retry حذف شد — شمارش توسط رزرو انجام می‌شود و دیگر مضاعف نمی‌شود. سمت لغو (polling should_stop در همین تابع) در PR جداگانهٔ PB-10 می‌آید.

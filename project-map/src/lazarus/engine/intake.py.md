@@ -291,3 +291,11 @@
 - `lib.py`: `ask_json` (خط 379 — پرامپت تریاژ، `max_tokens=1500`، `attempts=2`)، `ask_ai` (خط 660 — خلاصهٔ quick، `max_tokens=700`)، `has_key` (447)، `AIError`/`BudgetExceeded` (393/397/560/667)؛ مترِ `budget.meter("intake")` از `Budget`/`StageMeter` همان `lib.py` (663–755) با سقف quick `(1, 60)` در `lib.py:651`.
 - `gates_vocabulary.py`: `CANNED`/`LADDER`/`canned`/`normalize`/`norm_set`/`review_nudge` (خط 53–60؛ پیاده‌سازی در 31، 53، 112، 286، 298، 303 آن فایل).
 - stdlib: `os` (env)، `re` (236، 242).
+
+---
+
+## به‌روزرسانی STATE — کارت ۰: رزرو اتمی در quick_summary() (2026-10-16)
+
+> نویسنده: عامل STATE · PR: agent/state/budget-contract
+
+`quick_summary()` (انتهای فایل) به‌جای `meter.charge()` اکنون `budget.reserve_call("intake")` می‌سازد و رزرو را با `set_call_reservation` روی thread می‌گذارد؛ `ask_ai` درون `try/finally` با `clear_call_reservation` اجرا می‌شود. وقتی budget برابر None است، همان رفتار قبل (بدون رزرو، بدون گیت). اثر: گیت total cap پیش از send، شمارش تلاش‌های فیزیکی در متر، و timeout HTTP محدود به زمان باقی‌مانده.

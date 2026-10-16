@@ -149,3 +149,11 @@
 
 **این فایل چه چیزهایی را مصرف می‌کند** (باز):
 - `engine.lib.AIError` (خط ۳۱؛ تنها نماد مصرفی) — قراردادِ «ردِ سقف = همان استثنای AI» که `repair.py:436-448` و حلقهٔ edit به آن تکیه دارند.
+
+---
+
+## به‌روزرسانی STATE — کارت ۰: ادغام در قرارداد موتور (2026-10-16)
+
+> نویسنده: عامل STATE (تیم بیرونی ۲) · PR: agent/state/budget-contract
+
+`StageBudget` دیگر سیستم موازی نیست؛ adapter نازک روی `engine.lib.Budget`/`StageMeter` است (یافته‌های CORE-PERSIST-005/006). سطح عمومی کلاس عوض نشد (`spend`/`retry`/`degrade`/`wrap_ask`/`telemetry`/properties) — `toolchain` و `live_edit` جابه‌جا نشدند. تغییرات درونی: `spend()` به `lib.Budget.reserve_call()` تفویض می‌شود (False = BudgetExceeded خورده شده)، `degrade`/`reasons`/`degraded`/`calls`/`retries` از متر موتور خوانده می‌شوند، `wrap_ask()` پس از رزرو، `lib.set_call_reservation()` را روی thread می‌گذارد تا تلاش‌های فیزیکی ask_ai متر و گیت شوند و timeout HTTP به ثانیه‌های باقی‌ماندهٔ stage محدود شود. `telemetry()` کلید `attempts` (sendهای فیزیکی) را افزودنی اضافه کرد؛ شکل spec دست‌نخورده. تفاوت ظریف: elapsed اکنون از `_meter.start()` هنگام ساخت می‌آید (قبلاً `_started` محلی).

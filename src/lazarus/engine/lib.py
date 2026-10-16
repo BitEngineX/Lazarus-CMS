@@ -196,6 +196,28 @@ _stats_lock = threading.Lock()
 
 _thread_local = threading.local()
 
+# ── the budget-aware send gate (STATE Card 0) ─────────────────────────
+# One unified reserve/charge/cancel contract feeds both quick and standard
+# paths: a stage reserves a call atomically BEFORE anything is sent
+# (`Budget.reserve_call`), every physical HTTP attempt -- transport retries
+# included -- is charged to the meter while the reservation is on this
+# thread, and a reservation that never reached the network is refunded via
+# `CallReservation.cancel()`. The thread-local is the seam between the two
+# layers: the stage sets it, ask_ai consults it before every Session.post,
+# so a cap that is spent stops a send instead of annotating one. No context
+# set means exactly the pre-contract behaviour -- CLI and tests pay nothing.
+_call_reservation_local = threading.local()
+
+
+def set_call_reservation(reservation) -> None:
+    """Route ask_ai's physical attempts through `reservation` on THIS thread."""
+    _call_reservation_local.reservation = reservation
+
+
+def clear_call_reservation() -> None:
+    """Drop this thread's reservation. The stage's finally calls this."""
+    _call_reservation_local.reservation = None
+
 
 # ── retry liveness ────────────────────────────────────────────────────
 # A transport retry used to be silent: under a rate limit one ask_ai call
@@ -320,10 +342,24 @@ def ask_ai(
 
         payload["max_tokens"] = token_budget
 
+        # Card 0: the physical attempt is metered and gated here, at the
+        # lowest layer, before the socket opens -- not at the logical
+        # charge() the caller made. A spent cap or a passed deadline raises
+        # BudgetExceeded BEFORE the send, so a run that is out of budget
+        # makes zero further HTTP requests, and the request timeout shrinks
+        # to the time the budget actually has left.
+        reservation = getattr(_call_reservation_local, "reservation", None)
+        timeout = TIMEOUT
+        if reservation is not None:
+            reservation.note_send(attempt)
+            left = reservation.seconds_left()
+            if left is not None:
+                timeout = max(1, min(TIMEOUT, int(left)))
+
         try:
             _bump("calls")
             response = _session().post(
-                url, headers=headers, json=payload, timeout=TIMEOUT
+                url, headers=headers, json=payload, timeout=timeout
             )
         except requests.exceptions.Timeout:
             last_error = "request timed out"
@@ -678,6 +714,12 @@ class StageMeter:
         self.max_seconds = max_seconds
         self.calls = 0
         self.retries = 0
+        # Physical sends actually attempted, transport retries included
+        # (Card 0 / CORE-PERSIST-006). `calls` keeps counting what the
+        # caller reserved (the spec's logical numbers); `attempts` is what
+        # the network really saw. A run can no longer under-report its cost
+        # just because a reply needed a second ask or a 429 a resend.
+        self.attempts = 0
         self.seconds = 0.0
         self.degraded = False
         self.degrade_reasons: list[str] = []
@@ -685,8 +727,21 @@ class StageMeter:
 
     # ── spending ─────────────────────────────────────────────────────
     def charge(self, n: int = 1) -> None:
-        """Reserve `n` calls. Raises BudgetExceeded past the cap."""
+        """Reserve `n` calls. Raises BudgetExceeded past the cap.
+
+        The run's total deadline is checked on the same lock (Card 0,
+        CORE-PERSIST-005): after `total_seconds` is gone, a charge is a
+        spend -- it is refused, not annotated.
+        """
         with self.budget._lock:
+            if self.budget._total_over_locked():
+                self.budget._fire_total_locked()
+                self._degrade_locked(
+                    f"total cap {self.budget.total_seconds:.0f}s reached "
+                    f"before {self.stage}")
+                raise BudgetExceeded(
+                    f"run total cap of {self.budget.total_seconds:.0f}s is "
+                    f"spent; '{self.stage}' may not charge")
             if self.max_calls is not None and self.calls + n > self.max_calls:
                 self._degrade_locked(
                     f"call cap {self.max_calls} reached in {self.stage}")
@@ -700,11 +755,51 @@ class StageMeter:
         with self.budget._lock:
             self.retries += n
 
+    def note_send(self, attempt: int = 0) -> None:
+        """Gate and charge ONE physical HTTP attempt (Card 0).
+
+        Called by ask_ai immediately before Session.post while a
+        reservation is active on the thread. Refuses -- with
+        BudgetExceeded, before any socket opens -- when the run's total
+        deadline or this stage's time cap is already gone. Counts the
+        physical attempt; the RETRY bookkeeping lives on the reservation
+        (every extra send of one logical call is a retry, whether it came
+        from a 429 backoff or a parse-repass), so the two never double-
+        count. The `attempt` parameter is kept for signature stability.
+        """
+        with self.budget._lock:
+            if self.budget._total_over_locked():
+                self.budget._fire_total_locked()
+                self._degrade_locked(
+                    f"total cap {self.budget.total_seconds:.0f}s reached "
+                    f"in {self.stage}")
+                raise BudgetExceeded(
+                    f"run total cap of {self.budget.total_seconds:.0f}s is "
+                    f"spent; no further requests in '{self.stage}'")
+            if self.max_seconds is not None:
+                elapsed = self._elapsed_locked()
+                if elapsed > self.max_seconds:
+                    self._degrade_locked(
+                        f"time cap {self.max_seconds:.0f}s reached in "
+                        f"{self.stage}")
+                    raise BudgetExceeded(
+                        f"stage '{self.stage}' exceeded its time cap "
+                        f"({self.max_seconds:.0f}s)")
+            self.attempts += 1
+
     def beat(self) -> None:
         """Poll the time cap between steps. Raises BudgetExceeded when over."""
-        if self.max_seconds is None:
-            return
         with self.budget._lock:
+            if self.budget._total_over_locked():
+                self.budget._fire_total_locked()
+                self._degrade_locked(
+                    f"total cap {self.budget.total_seconds:.0f}s reached "
+                    f"in {self.stage}")
+                raise BudgetExceeded(
+                    f"run total cap of {self.budget.total_seconds:.0f}s is "
+                    f"spent in '{self.stage}'")
+            if self.max_seconds is None:
+                return
             elapsed = self._elapsed_locked()
             if elapsed > self.max_seconds:
                 self._degrade_locked(
@@ -741,11 +836,37 @@ class StageMeter:
             return self.seconds
         return self.seconds + (time.monotonic() - self._started_at)
 
+    @property
+    def elapsed_seconds(self) -> float:
+        """Time this stage has been running, for cross-module read-back."""
+        with self.budget._lock:
+            return round(self._elapsed_locked(), 3)
+
+    def seconds_left(self) -> float | None:
+        """The tightest deadline that still applies to this stage's sends.
+
+        The run's total cap and the stage's own time cap both bind; None
+        means no time ceiling at all. ask_ai clamps its HTTP timeout to
+        this, so a request can no longer outlive the budget it rides on.
+        """
+        with self.budget._lock:
+            return self._seconds_left_locked()
+
+    def _seconds_left_locked(self) -> float | None:
+        lefts = []
+        budget_left = self.budget._total_seconds_left_locked()
+        if budget_left is not None:
+            lefts.append(budget_left)
+        if self.max_seconds is not None:
+            lefts.append(max(0.0, self.max_seconds - self._elapsed_locked()))
+        return min(lefts) if lefts else None
+
     def snapshot(self) -> dict:
         with self.budget._lock:
             return {
                 "stage": self.stage,
                 "calls": self.calls,
+                "attempts": self.attempts,
                 "retries": self.retries,
                 "seconds": round(self._elapsed_locked(), 3),
                 "max_calls": self.max_calls,
@@ -753,6 +874,52 @@ class StageMeter:
                 "degraded": self.degraded,
                 "degrade_reasons": list(self.degrade_reasons),
             }
+
+
+class CallReservation:
+    """
+    One logical call reserved atomically before anything is sent (Card 0).
+
+    Returned by `Budget.reserve_call`. While it is installed on the thread
+    via `set_call_reservation`, every physical attempt ask_ai makes is
+    gated against the remaining budget and charged to the stage meter --
+    transport retries included (CORE-PERSIST-006). A reservation whose
+    call never started is given back with `cancel()`, so a cancelled run
+    is not billed for work it did not buy.
+    """
+
+    def __init__(self, budget: "Budget", meter: "StageMeter",
+                 granted: int = 1):
+        self.budget = budget
+        self.meter = meter
+        self.granted = max(1, int(granted))
+        self.cancelled = False
+        self._sends = 0
+
+    def note_send(self, attempt: int = 0) -> None:
+        """Gate + charge one physical attempt; raises BudgetExceeded when over.
+
+        Every send beyond this reservation's first is a retry -- a 429
+        backoff inside ask_ai and a parse-repass inside ask_json both
+        mean the stage physically asked twice for one logical call.
+        """
+        self.meter.note_send(attempt)
+        if self._sends:
+            with self.budget._lock:
+                self.meter.retries += 1
+        self._sends += 1
+
+    def seconds_left(self) -> float | None:
+        """The tightest deadline still binding (run total, then stage cap)."""
+        return self.meter.seconds_left()
+
+    def cancel(self) -> None:
+        """Refund the reserved call(s) -- the send never happened."""
+        with self.budget._lock:
+            if self.cancelled:
+                return
+            self.cancelled = True
+            self.meter.calls = max(0, self.meter.calls - self.granted)
 
 
 class Budget:
@@ -805,6 +972,66 @@ class Budget:
                                                  cap_calls, cap_seconds)
             return self._meters[stage]
 
+    # ── the reserve/charge/cancel contract (Card 0) ──────────────────
+    def reserve_call(self, stage: str, n: int = 1) -> CallReservation:
+        """
+        Atomically reserve `n` logical calls for `stage`, BEFORE sending.
+
+        The check and the increment share the budget lock, so two threads
+        cannot both squeeze past the last call; the run's total deadline
+        and the stage's caps are both enforced here. Refusal raises
+        BudgetExceeded before the caller has spent anything, which is what
+        makes the Fast Mode caps executive locks instead of telemetry
+        (CORE-PERSIST-005). The reservation is wired into ask_ai with
+        `set_call_reservation`, and given back with `cancel()` when the
+        call never started.
+        """
+        meter = self.meter(stage)
+        with self._lock:
+            if self._total_over_locked():
+                self._fire_total_locked()
+                meter._degrade_locked(
+                    f"total cap {self.total_seconds:.0f}s reached "
+                    f"before {stage}")
+                raise BudgetExceeded(
+                    f"run total cap of {self.total_seconds:.0f}s is spent; "
+                    f"'{stage}' may not reserve a call")
+            if meter.max_seconds is not None:
+                if meter._elapsed_locked() > meter.max_seconds:
+                    meter._degrade_locked(
+                        f"time cap {meter.max_seconds:.0f}s reached in "
+                        f"{stage}")
+                    raise BudgetExceeded(
+                        f"stage '{stage}' exceeded its time cap "
+                        f"({meter.max_seconds:.0f}s)")
+            if (meter.max_calls is not None
+                    and meter.calls + n > meter.max_calls):
+                meter._degrade_locked(
+                    f"call cap {meter.max_calls} reached in {stage}")
+                raise BudgetExceeded(
+                    f"stage '{stage}' exceeded its call cap "
+                    f"({meter.max_calls})")
+            meter.calls += n
+            return CallReservation(self, meter, granted=n)
+
+    def _total_over_locked(self) -> bool:
+        if self.total_seconds is None or self.total_exceeded:
+            return self.total_exceeded
+        return self.elapsed() > self.total_seconds
+
+    def _fire_total_locked(self) -> None:
+        """Mark the total cap spent. Same thread already holds the lock."""
+        if not self.total_exceeded:
+            self.total_exceeded = True
+            for m in self._meters.values():
+                m._degrade_locked(
+                    f"run total cap {self.total_seconds:.0f}s reached")
+
+    def _total_seconds_left_locked(self) -> float | None:
+        if self.total_seconds is None:
+            return None
+        return max(0.0, self.total_seconds - (time.monotonic() - self._t0))
+
     # ── the run-wide watchdog ────────────────────────────────────────
     def elapsed(self) -> float:
         with self._lock:
@@ -847,11 +1074,8 @@ class Budget:
         with self._lock:
             if self.total_exceeded:
                 return
-            self.total_exceeded = True
+            self._fire_total_locked()  # flags + degrades every open meter
             elapsed = time.monotonic() - self._t0
-            for m in self._meters.values():
-                m._degrade_locked(
-                    f"run total cap {self.total_seconds:.0f}s reached")
         callback = self.on_total_exceeded
         if callback is not None:
             try:

@@ -9,12 +9,14 @@ runtime agent ≤4 calls / 240 seconds (row 6), and one chat edit ≤2 calls /
 120 seconds (§2, edit loop). This module is where those ceilings live for the
 code in this package.
 
-The shared `Budget` object belongs to Agent A's zone (`engine/lib.py`, task
-FA). Until that merge lands, this module provides the consumption meter the
-execution zone needs, and `_from_engine()` adapts A's object when it is
-importable -- so the day FA merges, the swap is one function and nothing in
-`toolchain` or `live_edit` changes. A contract disagreement goes to an issue,
-never to a silent rewrite of A's file.
+Since Card 0 there is ONE budget contract in this codebase: the
+reserve/charge/cancel protocol of `engine.lib.Budget` (audit findings
+CORE-PERSIST-005/006). `StageBudget` is now a thin per-stage adapter over a
+real `lib.Budget`/`StageMeter` -- same numbers, same telemetry shape, but the
+caps are enforced on the shared locked implementation and every physical
+HTTP attempt a wrapped `ask` makes is metered by the engine layer. The
+public surface here did not change, so `toolchain` and `live_edit` did not
+move (the swap this module's original comment promised).
 
 Enforcement is honest by construction: a stage that has run out cannot spend
 another call, because its wrapped `ask` refuses before reaching the network.
@@ -25,8 +27,6 @@ spent budget retires nothing and blames no file.
 
 from __future__ import annotations
 
-import threading
-import time
 
 from ..engine import lib
 
@@ -36,33 +36,45 @@ NO_LIMIT = float("inf")
 
 class StageBudget:
     """
-    One stage's call + seconds ceilings, with the telemetry the spec asks for.
+    One stage's call + seconds ceilings, backed by the engine's Budget.
 
-    `telemetry()` returns exactly the shape the spec names -- ``{stage, calls,
-    retries, seconds, degraded}`` -- so the build result and every edit job
-    can hand it to the UI without a translation layer.
+    The ceilings still live here (the spec's numbers, per stage); the
+    accounting and the refusal live in `lib.Budget`/`lib.StageMeter` under
+    one lock, so this class and the engine's own quick meters can never
+    drift apart again. `telemetry()` returns exactly the shape the spec
+    names -- ``{stage, calls, retries, seconds, degraded}`` -- so the build
+    result and every edit job can hand it to the UI without a translation
+    layer; `attempts` (physical sends, retries included) rides along.
     """
 
-    def __init__(self, stage: str, max_calls: int, max_seconds: float = NO_LIMIT):
+    def __init__(self, stage: str, max_calls: int, max_seconds: float = NO_LIMIT,
+                 *, budget: lib.Budget | None = None):
         self.stage = stage
         self.max_calls = int(max_calls)
         self.max_seconds = float(max_seconds)
-        self.calls = 0
-        self.retries = 0
-        self._degraded = False
-        self._reasons: list[str] = []
-        self._started = time.monotonic()
-        self._lock = threading.Lock()
+        seconds = None if self.max_seconds == NO_LIMIT else self.max_seconds
+        if budget is None:
+            budget = lib.Budget("stage", {stage: (self.max_calls, seconds)}, None)
+        self._budget = budget
+        self._meter = budget.meter(stage)
+        if self._meter.max_calls is None:
+            # A shared budget that has no entry for this stage still gets the
+            # caller's numbers -- the stage's ceiling is this constructor's
+            # contract, not the budget table's.
+            self._meter.max_calls = self.max_calls
+        if seconds is not None and self._meter.max_seconds is None:
+            self._meter.max_seconds = seconds
+        self._meter.start()
 
     # ───────────────────────────── state ─────────────────────────────
 
     @property
     def calls_left(self) -> int:
-        return max(0, self.max_calls - self.calls)
+        return max(0, self.max_calls - self._meter.calls)
 
     @property
     def elapsed(self) -> float:
-        return time.monotonic() - self._started
+        return self._meter.elapsed_seconds
 
     @property
     def seconds_left(self) -> float:
@@ -80,32 +92,42 @@ class StageBudget:
         return self.calls_left <= 0 or self.expired
 
     @property
+    def calls(self) -> int:
+        """Logical calls reserved through `spend`/`wrap_ask`."""
+        return self._meter.calls
+
+    @property
+    def retries(self) -> int:
+        return self._meter.retries
+
+    @property
     def degraded(self) -> bool:
-        return self._degraded
+        return self._meter.degraded
 
     @property
     def reasons(self) -> list[str]:
-        return list(self._reasons)
+        return list(self._meter.degrade_reasons)
 
     # ─────────────────────────── consuming ───────────────────────────
 
     def spend(self, calls: int = 1) -> bool:
         """
-        Record `calls` spent. False when the ceiling forbids it.
+        Atomically reserve `calls`. False when the ceiling forbids it.
 
-        The check and the increment share the lock, so a stage that asks and
-        then acts cannot race a second thread past the ceiling.
+        Delegates to the engine's `reserve_call`: the check and the
+        increment share one lock (engine + this stage), so a stage that
+        asks and then acts cannot race a second thread past the ceiling,
+        and the run's total deadline is honoured on the same path.
         """
-        with self._lock:
-            if self.calls + calls > self.max_calls:
-                return False
-            self.calls += calls
+        try:
+            self._budget.reserve_call(self.stage, calls)
             return True
+        except lib.BudgetExceeded:
+            return False
 
     def retry(self, count: int = 1) -> None:
         """Record a retry (a repair round, a second rewrite attempt)."""
-        with self._lock:
-            self.retries += count
+        self._meter.count_retry(count)
 
     def degrade(self, reason: str) -> None:
         """
@@ -114,11 +136,8 @@ class StageBudget:
         Quick mode never fails completely -- it degrades, and the degradations
         list is the honest account the UI shows.
         """
-        with self._lock:
-            self._degraded = True
-            text = str(reason or "").strip()
-            if text and text not in self._reasons:
-                self._reasons.append(text)
+        text = str(reason or "").strip()
+        self._meter.degrade(text or "unspecified fallback")
 
     # ──────────────────────────── the ask ────────────────────────────
 
@@ -129,7 +148,10 @@ class StageBudget:
         Every refusal raises `lib.AIError`, which the repair pass and the edit
         loop already handle as "the call could not be made" -- no file gets
         retired, no project gets blamed. Time is checked against the deadline
-        before the call, and the call itself is charged when it is made.
+        before the call, the call is charged through the engine's reserve
+        contract when it is made, and the reservation stays on the thread
+        while ask_ai runs -- so transport retries are metered and the HTTP
+        timeout shrinks to the seconds this stage actually has left.
         """
         budget = self
 
@@ -147,7 +169,14 @@ class StageBudget:
                 raise lib.AIError(
                     f"the {budget.stage} stage's {budget.max_calls}-call "
                     "ceiling is spent; no further calls")
-            return ask(prompt, system=system, max_tokens=max_tokens, **kwargs)
+            reservation = budget._budget.meter(budget.stage)
+            lib.set_call_reservation(
+                lib.CallReservation(budget._budget, reservation))
+            try:
+                return ask(prompt, system=system, max_tokens=max_tokens,
+                           **kwargs)
+            finally:
+                lib.clear_call_reservation()
 
         return wrapped
 
@@ -155,22 +184,21 @@ class StageBudget:
 
     def telemetry(self) -> dict:
         """`{stage, calls, retries, seconds, degraded}` -- the spec's shape."""
-        with self._lock:
-            return {
-                "stage": self.stage,
-                "calls": self.calls,
-                "retries": self.retries,
-                "seconds": round(self.elapsed, 1),
-                "degraded": self._degraded,
-                "degradations": list(self._reasons),
-            }
+        snap = self._meter.snapshot()
+        return {
+            "stage": self.stage,
+            "calls": snap["calls"],
+            "retries": snap["retries"],
+            "attempts": snap["attempts"],
+            "seconds": round(self.elapsed, 1),
+            "degraded": snap["degraded"],
+            "degradations": list(snap["degrade_reasons"]),
+        }
 
 
-# The FA seam, in one place. Agent A's `Budget` (task FA, `engine/lib.py`) is
-# the eventual owner of the ceiling *numbers* and the whole-pipeline watchdog.
-# When that merge lands, this is the only module in the execution zone that
-# touches the topic: the constructors below become adapters that hand A's
-# per-stage view to `toolchain` and `live_edit`, or -- if the contract needs
-# negotiating -- an issue argues it, per protocol. Until then the numbers this
-# module uses are the ones written in `docs/fast-mode-spec.md` §2, which are
-# the owner's decision and not a guess.
+# The FA seam, closed. The ceilings' NUMBERS still live here per stage (the
+# spec's, and the owner's decision); the ACCOUNTING and the refusal live in
+# `engine.lib.Budget` under one contract (Card 0): reserve atomically before
+# the send, charge every physical attempt, refund what never started. If a
+# future contract change is needed, it is negotiated on an issue -- never a
+# silent rewrite of either file.

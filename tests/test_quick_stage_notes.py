@@ -83,6 +83,19 @@ class _FakeMeter:
         pass
 
 
+class _FakeReservation:
+    """The Card 0 seam `quick()` wires into ask_ai, offline."""
+
+    def note_send(self, attempt=0):
+        pass
+
+    def seconds_left(self):
+        return None
+
+    def cancel(self):
+        pass
+
+
 class _FakeBudget:
     """Stands in for lib.Budget so the engine test writes no telemetry."""
 
@@ -91,6 +104,9 @@ class _FakeBudget:
 
     def meter(self, name):
         return self._meters.setdefault(name, _FakeMeter())
+
+    def reserve_call(self, name, n=1):
+        return _FakeReservation()
 
     def save(self):
         pass
