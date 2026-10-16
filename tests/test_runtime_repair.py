@@ -1487,6 +1487,14 @@ def test_standard_install_reaches_live_with_the_runtime_agent(tmp_path,
     (dist / "index.html").write_text("<h1>demo</h1>", encoding="utf-8")
     projects.write_json(project.program_path, {})  # no todo findings
 
+    # Integration (MRT-01 x TDC-02): the honest tests gate refuses a suite
+    # that never ran, and a fake venv would break the serve step too. This
+    # test's subject is the runtime agent recording, so the suite is
+    # staged as really-run-and-green at the run_tests seam instead.
+    monkeypatch.setattr(
+        "lazarus.modules.runtime.run_tests",
+        lambda src, job=None, **kw: toolchain.Step("tests", True, "pytest: 3 passed"))
+
     monkeypatch.setattr(toolchain, "install_backend",
                         lambda src, job=None: toolchain.Step("pip", True))
     monkeypatch.setattr(toolchain, "install_frontend",
@@ -1544,6 +1552,12 @@ def test_a_crashed_runtime_agent_is_recorded_and_live_still_happens(tmp_path,
     dist.mkdir(parents=True)
     (dist / "index.html").write_text("<h1>demo</h1>", encoding="utf-8")
     projects.write_json(project.program_path, {})
+
+    # Integration (MRT-01 x TDC-02): same staged-green suite seam as above;
+    # this test's subject is the crashed-agent recording contract.
+    monkeypatch.setattr(
+        "lazarus.modules.runtime.run_tests",
+        lambda src, job=None, **kw: toolchain.Step("tests", True, "pytest: 3 passed"))
 
     monkeypatch.setattr(toolchain, "install_backend",
                         lambda src, job=None: toolchain.Step("pip", True))
