@@ -400,3 +400,14 @@
 ## بسته‌شدن یافتهٔ RUN-REARM-009 — خودترمیمیِ دستورالعمل‌های stuck در هر build (۲۰۲۶-۱۰-۱۸، commit 0e97722)
 
 `MAX_ATTEMPTS=2` تا دیروز «حکم ابدی» بود: دستورالعملی که در دو build شکست خورده بود (مثلاً gate failure ناشی از 503 ناپایدار پرووایدر) در `run()` برای همیشه skip می‌شد — «failed N times, not attempting again» — و خروجی با حفرهٔ دائمی منتشر می‌شد؛ شاهد میدانی: باندل کاربرِ site-5fb78b8e با ۸ failed + ۲ flawed که هیچ‌وقت retry نشدند و backend غیرقابل‌بوت را تحویل داد. از این commit، `run()` در ابتدای هر build (پس از `_reload_artifacts`، پیش از حلقه) `_rearm_stuck_instructions()` را صدا می‌زند: هر دستور FAILED/FLAWED با attempts≥MAX به 0 برمی‌گردد، شمارش‌شان لاگ می‌شود و program.json همان‌جا ذخیره می‌شود. سمنتیک جدید: **سقف attempts بودجهٔ یک build است، نه محکومیت跨build** — هر build جدید دقیقاً یک attempt تازه به هر stuck می‌دهد؛ درون همان build تغییری نکرده (هزینهٔ هر فایل حداکثر یک attempt) و feed note قبلی در `_emit` به‌عنوان correction به پرامپت می‌رود پس retry باهوش‌تر از تلاش اول است. تست قرارداد قدیمی `test_an_unreadable_audit_counts_toward_the_attempt_cap` به `test_an_unreadable_audit_is_bounded_per_build_and_heals_across_builds` بازنویسی شد (run سوم اکنون دقیقاً len(verifies) صدا می‌زند) و سه پروب جدید در `tests/test_run_rearm_009_selfheal.py` قرارداد را قفل می‌کنند: درمان با build بعدی، یک attempt در هر build حتی در شکست مکرر (الگوی 1→2→re-arm→1)، و دست‌نخوردن وضعیت/attempts بقیهٔ دستورالعمل‌ها. دروازه‌ها: pytest 810 passed/2 skipped، test_runner --offline 221/221 صفر کال API.
+
+## پیوست SELF-HEAL (۲۰۲۶-۱۰-۱۸ · PR #73 · merge d1db6d3cf)
+
+> مکمل مستند بالا پس از رگرسیون SELF-HEAL-011 (rollback بیلد سقط‌شده).
+
+| تغییر | جایگاه | قرارداد |
+|---|---|---|
+| snapshot پیش از اجرا | `run()` — `prestate` | پیش از حلقه، محتوای `read_or_none` هر target (`_target_of`) در یک dict ذخیره می‌شود؛ بدون کال مدل، هزینهٔ ناچیز. |
+| wrap حلقه | `run()` → `_run_loop()` | حلقهٔ دستورالعمل‌ها به `_run_loop` منتقل شد؛ `run` آن را در try/except `lib.AIError` می‌پیچد؛ در سقط: `_rollback_aborted_run(prestate)` → `_save()` → re-raise. |
+| rollback | `_rollback_aborted_run()` | فقط فایل‌های دستورالعمل‌های non-DONE که «این اجرا» تغییرشان داده (current != prestate): حذف اگر پیش از اجرا نبوده، overwrite/create اگر بوده؛ `status` پاک می‌شود تا build بعدی دوباره اجرا کند. کار DONE دست‌نخورده می‌ماند (ارزانیِ resume پس از بهبود پرووایدر). خطای Editor در rollback: status حفظ + note «rollback failed» — درخت مشکوک صادقانه علامت می‌خورد. |
+| تست‌ها | `tests/test_self_heal_rollback.py` | سقط بدون رهاکردن خرابه؛ resume فایلِ pre-existing را byte-identical برمی‌گرداند؛ build سالم هیچ چیزی را برنمی‌گرداند (flawed عادی سر جایش). |
