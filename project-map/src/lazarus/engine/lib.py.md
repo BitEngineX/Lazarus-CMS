@@ -332,3 +332,9 @@
 | پیمایش کاندیدها | `ask_ai()` بازنویسی‌شده + `_send_one()` | قرارداد retry قدیمی عیناً به `_send_one` منتقل شد (reservation/timeout/backoff/429/رشد max_tokens). `ask_ai`: primary با بودجهٔ کامل، هر fallback با `min(2, retries)`؛ `_notify_retry("fallback", ...)` پیش از هر دست؛ fallbackِ پاسخگو با `configure()` به primary ارتقا می‌یابد (sticky برای بقیهٔ run). |
 | پیام خطا | انتهای `ask_ai` | تک-اندپوینت: شیء exception اصلی عیناً (پیام تاریخی حفظ). چند-اندپوینت: `all N configured endpoints failed | url (model): ... || ...` — همهٔ کاندیدها نام‌برده. |
 | تست‌ها | `tests/test_self_heal_provider_failover.py` | تقطیر زنجیره از models واقعی کاربر، handover، ارتقای sticky، نام‌بردن همهٔ اندپوینت‌ها در خطا، نُت listener. |
+
+## به‌روزرسانی STATE — STANDARD-CAPS-012: Budget.standard کپ‌دار شد (2026-10-18)
+
+> نویسنده: عامل A · PR: #74 (feat/standard-proposal-caps)
+
+`Budget.standard()` دیگر telemetry-only نیست: `STANDARD_STAGE_LIMITS` (brief: یک کال منطقی/۱۸۰s؛ fill: بی‌سقف کال/۴۲۰s؛ audit: ۱۸۰s؛ repair: ۴۲۰s) و `STANDARD_TOTAL_SECONDS = 1500` — همان قرارداد reserve/charge/note_send حالت quick، این‌بار برای مراحل پروپوزال استاندارد. سقف کال عمداً فقط برای brief بسته است (زخمان واقعی زمانی بودند نه شمارشی) و مراحل بیرون پروپوزال (blueprint/build/...) بی‌سقف می‌مانند: مترشان فقط وقتی ساخته می‌شود که caller بخواهد و در `stage_limits` چیزی نمی‌یابد. ترکیب با failover خودترمیم (ردیف ۵۳): endpoint زنده جایگزین در همان بودجهٔ سقف‌دار می‌ماند و اگر همه مُرده باشند، سند دگریـدشدهٔ کامل تحویل می‌شود نه تعلیق بی‌پایان.
