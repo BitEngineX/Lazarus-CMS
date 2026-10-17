@@ -532,6 +532,33 @@ class Executor:
                 self.job.at(done_before, f"resumed at {done_before}/{total}")
         self._log(f"{len(instructions)} instructions, {len(remaining)} to run")
 
+        # SELF-HEAL rollback: the pre-run content of every file any
+        # instruction can touch. An aborted run (the provider died after
+        # every endpoint's retries) restores the files its not-DONE
+        # instructions wrote, so the tree on disk matches program.json and
+        # the next build resumes from a consistent state instead of on top
+        # of suspect wreckage -- the exact shape the owner's failed bundle
+        # shipped in.
+        prestate: dict[str, str | None] = {}
+        for instruction in instructions:
+            path = _target_of(instruction)
+            if path and path not in prestate:
+                prestate[path] = self.editor.read_or_none(path)
+
+        halted = ""
+        try:
+            halted = self._run_loop(instructions)
+        except lib.AIError:
+            restored = self._rollback_aborted_run(prestate)
+            if restored:
+                self._log(f"  ↩ rolled back {restored} file(s) the aborted "
+                          f"run had written")
+            self._save()
+            raise
+        return self.report(halted)
+
+    def _run_loop(self, instructions: list) -> str:
+        """The instruction walk proper; `run()` wraps it in rollback."""
         halted = ""
         for instruction in instructions:
             if instruction.get("status") == DONE:
@@ -560,17 +587,59 @@ class Executor:
                 instruction["note"] = str(exc)
                 self._log(f"  ! {exc}")
             except lib.AIError:
-                # Transport is already retried inside `ask_ai`; reaching here
-                # means the endpoint is out, not that this instruction is bad.
-                # Saving first is what makes the next attempt resume.
-                self._save()
+                # Transport is already retried inside `ask_ai` -- and since
+                # SELF-HEAL failover, across every configured endpoint.
+                # Reaching here means every candidate is out, not that this
+                # instruction is bad. The rollback + save in `run()` is what
+                # makes the next attempt resume from a consistent tree.
                 raise
             self._save()
             if halted:
                 self._log(f"halted: {halted}")
                 break
+        return halted
 
-        return self.report(halted)
+    def _rollback_aborted_run(self, prestate: dict) -> int:
+        """
+        Undo what THIS aborted run wrote, and only that.
+
+        A file backed by a DONE instruction is finished work and stays --
+        that is what makes a post-recovery resume cheap. A file whose
+        instruction ended FAILED or FLAWED is suspect by definition: it
+        goes back to its pre-run content (deleted if the file did not exist
+        before the run) and the instruction loses its status, so the next
+        build re-executes it from a tree that matches program.json.
+        """
+        restored = 0
+        for instruction in self.program.get("instructions") or []:
+            if instruction.get("status") == DONE:
+                continue
+            path = _target_of(instruction)
+            if not path or path not in prestate:
+                continue
+            before = prestate[path]
+            current = self.editor.read_or_none(path)
+            if current == before:
+                continue  # this run never changed it
+            try:
+                if before is None:
+                    if self.editor.exists(path):
+                        self.editor.delete(path)
+                else:
+                    if self.editor.exists(path):
+                        self.editor.overwrite(path, before)
+                    else:
+                        self.editor.create(path, before)
+                instruction.pop("status", None)
+                restored += 1
+                self._log(f"  ↩ {path}: restored to pre-build state")
+            except EditorError as exc:
+                # A rollback that cannot write leaves the honest trace it
+                # can: the instruction keeps its failure status and the
+                # note says the tree is suspect.
+                instruction["note"] = f"rollback failed: {exc}"
+                self._log(f"  ! rollback of {path} failed: {exc}")
+        return restored
 
     def _execute(self, instruction: dict) -> str:
         """Run one instruction. Returns a halt reason, or "" to continue."""
