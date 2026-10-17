@@ -201,9 +201,9 @@ def test_build_proposal_stops_before_the_expensive_step(monkeypatch, tmp_path):
     """A stop from the start: the cheap brief still builds, nothing else does,
     and -- because a half proposal is worse than none -- nothing is saved."""
     monkeypatch.setattr(pe, "build_brief",
-                        lambda desc, lang: {"project_name": "X",
-                                            "project_type": "shop",
-                                            "content_language": "English"})
+                        lambda desc, lang, **k: {"project_name": "X",
+                                                 "project_type": "shop",
+                                                 "content_language": "English"})
 
     def boom(*a, **k):
         raise AssertionError("fill_all ran after the stop")
@@ -223,14 +223,14 @@ def test_build_proposal_stop_during_fill_skips_the_rest(monkeypatch, tmp_path):
     repair -- everything after the step boundary -- must be skipped."""
     stop = {"on": False}
 
-    def fake_fill_all(data, desc, progress=None, should_stop=None):
+    def fake_fill_all(data, desc, progress=None, should_stop=None, **k):
         stop["on"] = True
         return 0
 
     monkeypatch.setattr(pe, "build_brief",
-                        lambda desc, lang: {"project_name": "X",
-                                            "project_type": "shop",
-                                            "content_language": "English"})
+                        lambda desc, lang, **k: {"project_name": "X",
+                                                 "project_type": "shop",
+                                                 "content_language": "English"})
     monkeypatch.setattr(pe, "fill_all", fake_fill_all)
 
     def boom(*a, **k):

@@ -803,6 +803,7 @@ class BudgetExceeded(RuntimeError):
 
 # Per-stage caps for quick mode: (max_calls, max_seconds). Mirrors the
 # budget table in docs/fast-mode-spec.md §2. Standard mode carries no caps.
+# (STANDARD-CAPS-012 changed that for the proposal stages -- see below.)
 QUICK_STAGE_LIMITS: dict[str, tuple[int, float]] = {
     "intake":        (1,   60),
     "proposal":      (1,  180),
@@ -814,6 +815,25 @@ QUICK_STAGE_LIMITS: dict[str, tuple[int, float]] = {
     "edit":          (2,  120),
 }
 QUICK_TOTAL_SECONDS = 2000.0
+
+# Standard proposal stage caps (STANDARD-CAPS-012). The live test on the
+# owner's own providers caught the five-stage proposal running 15+ minutes
+# with no end: telemetry-only budgets meant one hanging endpoint stalled
+# `fill` for exactly as long as the provider felt like, and the HTTP
+# timeout was the only clock in the room. Each proposal stage now gets a
+# hard wall-clock cap and the run a total deadline, enforced through the
+# same reserve/send contract quick mode uses. Call caps stay open for the
+# multi-call stages (fill, repair) -- time was the resource that bled;
+# `brief` keeps its one-logical-call cap (schema retry included).
+# Stages outside the proposal (blueprint, build, ...) remain uncapped:
+# their meters appear only when a caller asks for them.
+STANDARD_STAGE_LIMITS: dict[str, tuple[int | None, float]] = {
+    "brief":  (1,    180),
+    "fill":   (None, 420),
+    "audit":  (None, 180),
+    "repair": (None, 420),
+}
+STANDARD_TOTAL_SECONDS = 1500.0
 
 
 class StageMeter:
@@ -1078,8 +1098,17 @@ class Budget:
 
     @classmethod
     def standard(cls) -> "Budget":
-        """No caps -- telemetry only. The current pipeline, observed."""
-        return cls("standard", {}, None)
+        """Hard caps for the standard proposal's stages + a run deadline.
+
+        Telemetry-only was the old contract; the field showed a standard
+        proposal can outlive the owner's patience when an endpoint hangs,
+        so the proposal stages now spend against the same executive locks
+        quick mode uses. Stages outside the proposal (blueprint, build,
+        ...) stay uncapped: their meters are created on demand and find
+        no limit here.
+        """
+        return cls("standard", dict(STANDARD_STAGE_LIMITS),
+                   STANDARD_TOTAL_SECONDS)
 
     # ── meters ───────────────────────────────────────────────────────
     def meter(self, stage: str) -> StageMeter:

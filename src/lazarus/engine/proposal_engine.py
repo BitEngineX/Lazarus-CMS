@@ -387,7 +387,8 @@ _BRIEF_KEYS = {
 }
 
 
-def build_brief(description: str, language: str = "") -> dict:
+def build_brief(description: str, language: str = "",
+                budget: "Budget | None" = None) -> dict:
     """
     Turn the user's free text into binding decisions. Everything downstream
     reads this, which is what keeps 58 answers telling the same story.
@@ -438,12 +439,30 @@ Return ONLY this JSON object:
   "assumptions": ["what you assumed because the client did not say"]
 }}"""
 
-    raw = ask_json(
-        prompt,
-        "You are a decisive technical consultant. Reply with one JSON object only.",
-        want="object",
-        temperature=0.35,
-    )
+    # STANDARD-CAPS-012: with a budget on the call, the one logical brief
+    # call is reserved BEFORE anything is sent and every physical attempt
+    # rides the reservation -- a spent total or a passed stage cap refuses
+    # here, before any socket opens. Without a budget the pre-contract
+    # behaviour is kept exactly (CLI helpers and tests pay nothing).
+    if budget is None:
+        raw = ask_json(
+            prompt,
+            "You are a decisive technical consultant. Reply with one JSON object only.",
+            want="object",
+            temperature=0.35,
+        )
+    else:
+        reservation = budget.reserve_call("brief")
+        lib.set_call_reservation(reservation)
+        try:
+            raw = ask_json(
+                prompt,
+                "You are a decisive technical consultant. Reply with one JSON object only.",
+                want="object",
+                temperature=0.35,
+            )
+        finally:
+            lib.clear_call_reservation()
     if not isinstance(raw, dict):
         raise AIError("brief was not a JSON object")
     return _normalize_brief(raw, language)
@@ -508,7 +527,9 @@ _SECTION_GUIDANCE = {
 }
 
 
-def _fill_section(section: str, items: list[dict], brief: dict, description: str) -> dict:
+def _fill_section(section: str, items: list[dict], brief: dict,
+                  description: str,
+                  budget: "Budget | None" = None) -> dict:
     questions = "\n".join(f'- id "{i["id"]}": {i["question"]}' for i in items)
     guidance = _SECTION_GUIDANCE.get(section, "")
     language = brief.get("content_language", "English")
@@ -543,13 +564,33 @@ Hard rules:
 Return ONLY this JSON:
 {{"answers": [{{"id": "...", "answer": "..."}}]}}"""
 
-    payload = ask_json(
-        prompt,
-        f"You are a decisive senior consultant writing in {language}. JSON only.",
-        want="object",
-        temperature=0.35,
-        max_tokens=6000,
-    )
+    # STANDARD-CAPS-012: this runs on a pool worker thread, so the
+    # reservation MUST be installed here -- the thread-local seam means a
+    # reservation set on the orchestrator's thread is invisible to this
+    # send. Each section reserves its own call: the stage's time cap is
+    # checked before every section, and ask_ai clamps the HTTP timeout to
+    # the seconds the stage actually has left.
+    if budget is None:
+        payload = ask_json(
+            prompt,
+            f"You are a decisive senior consultant writing in {language}. JSON only.",
+            want="object",
+            temperature=0.35,
+            max_tokens=6000,
+        )
+    else:
+        reservation = budget.reserve_call("fill")
+        lib.set_call_reservation(reservation)
+        try:
+            payload = ask_json(
+                prompt,
+                f"You are a decisive senior consultant writing in {language}. JSON only.",
+                want="object",
+                temperature=0.35,
+                max_tokens=6000,
+            )
+        finally:
+            lib.clear_call_reservation()
 
     answers = payload.get("answers") if isinstance(payload, dict) else payload
     result: dict[str, str] = {}
@@ -573,7 +614,8 @@ class _Stopped(Exception):
 
 
 def fill_all(data: dict, description: str, progress=None,
-             should_stop: Callable[[], bool] | None = None) -> int:
+             should_stop: Callable[[], bool] | None = None,
+             budget: "Budget | None" = None) -> int:
     """
     Fill every section in parallel, all conditioned on the same brief.
 
@@ -593,7 +635,7 @@ def fill_all(data: dict, description: str, progress=None,
         # a queued section between the stop and the cancel sweep.
         if stopped():
             raise _Stopped()
-        return _fill_section(name, items, brief, description)
+        return _fill_section(name, items, brief, description, budget=budget)
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         futures = {}
@@ -617,9 +659,12 @@ def fill_all(data: dict, description: str, progress=None,
                 answers = future.result()
             except _Stopped:
                 continue
-            except AIError as exc:
+            except (AIError, BudgetExceeded) as exc:
+                # STANDARD-CAPS-012: a spent stage cap refuses the section's
+                # reservation -- that is a degrade, not a crash. The run
+                # keeps its other sections; the gates flag what stayed empty.
                 if progress:
-                    progress(f"    section '{name}' failed: {exc}")
+                    progress(f"    section '{name}' unavailable: {exc}")
                 continue
             for item in data["project_proposal"][name]:
                 text = answers.get(item["id"])
@@ -699,7 +744,8 @@ def cross_check(data: dict) -> list[dict]:
     return contradictions
 
 
-def audit(data: dict, progress=None) -> dict:
+def audit(data: dict, progress=None,
+          budget: "Budget | None" = None) -> dict:
     """
     Check the proposal for internal contradictions.
 
@@ -748,19 +794,36 @@ Reply with this JSON and nothing else:
 {{"contradictions":[{{"fix_id":"id","issue":"short reason"}}]}}"""
 
         try:
-            payload = ask_json(
-                prompt,
-                "You check consistency. Reply with compact JSON only.",
-                want="object",
-                temperature=0.0,
-                # A reasoning model thinks in plain text before it answers, out
-                # of this same budget. 2000 tokens fits the answer but not the
-                # thinking, so the reply came back truncated-empty and the audit
-                # failed on a model that was working correctly. blueprint_engine
-                # and intake learned this already; the audit had been left
-                # behind. ask_ai will still grow the budget if this proves tight.
-                max_tokens=5000,
-            )
+            # STANDARD-CAPS-012: the model consistency pass rides a
+            # reservation like every other proposal call, so a spent total
+            # or a passed stage cap refuses it before any socket opens.
+            if budget is None:
+                payload = ask_json(
+                    prompt,
+                    "You check consistency. Reply with compact JSON only.",
+                    want="object",
+                    temperature=0.0,
+                    # A reasoning model thinks in plain text before it answers, out
+                    # of this same budget. 2000 tokens fits the answer but not the
+                    # thinking, so the reply came back truncated-empty and the audit
+                    # failed on a model that was working correctly. blueprint_engine
+                    # and intake learned this already; the audit had been left
+                    # behind. ask_ai will still grow the budget if this proves tight.
+                    max_tokens=5000,
+                )
+            else:
+                reservation = budget.reserve_call("audit")
+                lib.set_call_reservation(reservation)
+                try:
+                    payload = ask_json(
+                        prompt,
+                        "You check consistency. Reply with compact JSON only.",
+                        want="object",
+                        temperature=0.0,
+                        max_tokens=5000,
+                    )
+                finally:
+                    lib.clear_call_reservation()
             ai_status = "ok"
             raw = payload.get("contradictions") if isinstance(payload, dict) else payload
             seen = {c["fix_id"] for c in contradictions}
@@ -778,7 +841,10 @@ Reply with this JSON and nothing else:
                             }
                         )
                         seen.add(fix_id)
-        except AIError as exc:
+        except (AIError, BudgetExceeded) as exc:
+            # Both are honest degrades: the deterministic cross-check above
+            # still ran, and the status says "partial", never a false
+            # "all good".
             ai_status = f"unavailable: {exc}"[:120]
             if progress:
                 progress("    model consistency pass unavailable, "
@@ -801,7 +867,8 @@ Reply with this JSON and nothing else:
 
 
 def _repair_one(item: dict, section: str, reasons: list[str], brief: dict,
-                description: str, context: str) -> str | None:
+                description: str, context: str,
+                budget: "Budget | None" = None) -> str | None:
     language = brief.get("content_language", "English")
     prompt = f"""One answer in a project proposal is defective. Rewrite it.
 
@@ -827,14 +894,31 @@ options, never asking the client anything, never using placeholder wording.
 Return ONLY: {{"answer": "..."}}"""
 
     try:
-        payload = ask_json(
-            prompt,
-            f"You rewrite proposal answers decisively in {language}. JSON only.",
-            want="object",
-            temperature=0.3,
-            max_tokens=1500,
-        )
-    except AIError:
+        # STANDARD-CAPS-012: pool worker thread -- reserve and install HERE,
+        # or the meter never sees this send. A spent cap refuses before the
+        # socket and the rewrite is skipped, exactly like an AIError.
+        if budget is None:
+            payload = ask_json(
+                prompt,
+                f"You rewrite proposal answers decisively in {language}. JSON only.",
+                want="object",
+                temperature=0.3,
+                max_tokens=1500,
+            )
+        else:
+            reservation = budget.reserve_call("repair")
+            lib.set_call_reservation(reservation)
+            try:
+                payload = ask_json(
+                    prompt,
+                    f"You rewrite proposal answers decisively in {language}. JSON only.",
+                    want="object",
+                    temperature=0.3,
+                    max_tokens=1500,
+                )
+            finally:
+                lib.clear_call_reservation()
+    except (AIError, BudgetExceeded):
         return None
 
     if isinstance(payload, dict):
@@ -855,7 +939,8 @@ def _context_for(data: dict, ids: list[str], skip: str) -> str:
 
 
 def repair(data: dict, description: str, gate_failures: dict,
-           audit_result: dict, progress=None) -> int:
+           audit_result: dict, progress=None,
+           budget: "Budget | None" = None) -> int:
     """Rewrite only the answers that failed a gate or the audit."""
     brief = data.get("project_brief") or {}
     todo: dict[str, list[str]] = {k: list(v) for k, v in gate_failures.items()}
@@ -882,7 +967,7 @@ def repair(data: dict, description: str, gate_failures: dict,
             futures[
                 pool.submit(
                     _repair_one, item, sections[item_id], reasons, brief,
-                    description, contexts.get(item_id, ""),
+                    description, contexts.get(item_id, ""), budget=budget,
                 )
             ] = item_id
 
@@ -1002,7 +1087,8 @@ def build_proposal(description: str, data: dict | None = None,
                    progress=None, save: bool = True,
                    path: str = PROPOSAL_PATH,
                    language: str = "",
-                   should_stop: Callable[[], bool] | None = None) -> dict:
+                   should_stop: Callable[[], bool] | None = None,
+                   budget: Budget | None = None) -> dict:
     """
     Run the whole pipeline and return the finished proposal.
 
@@ -1012,6 +1098,15 @@ def build_proposal(description: str, data: dict | None = None,
     and the caller decides what to tell the user. The granularity is the step,
     not the single call: a stop that arrives during a step lets that step
     finish rather than killing the thread mid-write.
+
+    STANDARD-CAPS-012: the pipeline spends against `budget` (default
+    `Budget.standard()`). Every stage meters itself and carries a hard
+    wall-clock cap; every model call inside a stage rides a reservation, so
+    a hanging endpoint is bounded by the stage cap instead of by the HTTP
+    timeout alone. A dead model no longer kills the run: the brief degrades
+    to the rule-based one (`brief_degraded: True`), spent fill sections and
+    repair rounds are skipped, and the audit falls back to the deterministic
+    cross-check -- the caller gets a complete, honestly-flagged document.
     """
     def say(message: str):
         if progress:
@@ -1020,11 +1115,26 @@ def build_proposal(description: str, data: dict | None = None,
     def stopped() -> bool:
         return bool(should_stop and should_stop())
 
+    budget = budget or Budget.standard()
     data = data or blank_proposal()
     data["user_description"] = description
 
     say("  [1/5] building the binding brief...")
-    brief = build_brief(description, language)
+    brief_meter = budget.meter("brief").start()
+    try:
+        try:
+            brief = build_brief(description, language, budget=budget)
+        except (AIError, BudgetExceeded) as exc:
+            # The live failure that started this: one dead brief call used
+            # to raise out of the whole pipeline. Degrade to the rule-based
+            # brief and let the run continue -- the document says what
+            # happened, the session lands in review, not in a raw error.
+            brief_meter.degrade(f"brief unavailable: {exc}")
+            say("  ! model unavailable for the brief - writing the rule-based brief")
+            brief = _fallback_brief(description, language)
+            data["brief_degraded"] = True
+    finally:
+        brief_meter.stop()
     data["project_brief"] = brief
     data["detected_language"] = brief.get("content_language")
     say(f"        {brief['project_name']} | {brief['project_type']} | {brief['content_language']}")
@@ -1034,7 +1144,12 @@ def build_proposal(description: str, data: dict | None = None,
         return data
 
     say("  [2/5] answering all sections against the brief...")
-    fill_all(data, description, progress=say, should_stop=should_stop)
+    fill_meter = budget.meter("fill").start()
+    try:
+        fill_all(data, description, progress=say,
+                 should_stop=should_stop, budget=budget)
+    finally:
+        fill_meter.stop()
 
     if stopped():
         say("  ! stop requested - proposal not saved")
@@ -1049,26 +1164,38 @@ def build_proposal(description: str, data: dict | None = None,
         return data
 
     say("  [4/5] cross-section contradiction audit...")
-    audit_result = audit(data, progress=say)
+    audit_meter = budget.meter("audit").start()
+    try:
+        audit_result = audit(data, progress=say, budget=budget)
+    finally:
+        audit_meter.stop()
     data["audit"] = audit_result
     say(f"        status={audit_result['status']}, "
         f"{len(audit_result.get('contradictions', []))} contradictions")
 
-    for round_no in range(1, MAX_REPAIR_ROUNDS + 1):
-        if not failures and not audit_result.get("contradictions"):
-            break
-        if stopped():
-            say("  ! stop requested - proposal not saved")
-            return data
-        say(f"  [5/5] repair round {round_no}...")
-        repair(data, description, failures, audit_result, progress=say)
-        failures = run_gates(data)
-        if failures:
-            say(f"        {len(failures)} still flagged after rewrite")
-        audit_result = audit(data)
-        data["audit"] = audit_result
+    # One meter covers every repair round: the stage cap bounds the whole
+    # repair phase, not a single round of it.
+    repair_meter = budget.meter("repair").start()
+    try:
+        for round_no in range(1, MAX_REPAIR_ROUNDS + 1):
+            if not failures and not audit_result.get("contradictions"):
+                break
+            if stopped():
+                say("  ! stop requested - proposal not saved")
+                return data
+            say(f"  [5/5] repair round {round_no}...")
+            repair(data, description, failures, audit_result,
+                   progress=say, budget=budget)
+            failures = run_gates(data)
+            if failures:
+                say(f"        {len(failures)} still flagged after rewrite")
+            audit_result = audit(data, budget=budget)
+            data["audit"] = audit_result
+    finally:
+        repair_meter.stop()
 
     run_gates(data)
+    budget.save()
     if save:
         save_proposal(data, path)
     return data
@@ -1137,14 +1264,17 @@ Questions to answer (id [section] question):
 {inventory}"""
 
 
-def _quick_fallback_brief(description: str, language: str) -> dict:
+def _fallback_brief(description: str, language: str) -> dict:
     """
     A rule-based brief when the model could not be reached at all.
 
-    Honest by construction: no answer is invented, the assumptions say where
-    the brief came from, and the stack still binds to the build profile so a
-    quick build can proceed from templates. The document carries
-    `quick_degraded: true` so every consumer sees what happened.
+    Shared by the standard pipeline (`build_proposal`) and quick mode: a
+    dead endpoint must degrade the document, not kill the run. Honest by
+    construction: no answer is invented, the assumptions say where the
+    brief came from, and the stack still binds to the build profile so a
+    build can proceed from templates. Callers mark the document
+    (`brief_degraded` / `quick_degraded`) so every consumer sees what
+    happened.
     """
     from .intake import detect_language  # local: script detection is free
 
@@ -1158,7 +1288,7 @@ def _quick_fallback_brief(description: str, language: str) -> dict:
         "ui_language": detected,
         "ui_direction": "rtl" if detected in ("Persian", "Arabic") else "ltr",
         "assumptions": [
-            "quick mode fallback: the brief was not model-built; answer the "
+            "model unavailable: the brief was not model-built; answer the "
             "flagged questions via the edit chat before relying on them",
         ],
     })
@@ -1277,7 +1407,7 @@ def quick(description: str, *, data: dict | None = None,
     except (AIError, BudgetExceeded) as exc:
         meter.degrade(f"one-call proposal unavailable: {exc}")
         say("  [quick] model unavailable - writing the rule-based skeleton")
-        brief = _quick_fallback_brief(description, language)
+        brief = _fallback_brief(description, language)
         answers = {}
 
     data["project_brief"] = brief
