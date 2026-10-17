@@ -148,13 +148,34 @@ def use_config(config) -> None:
     Take the endpoint from a CMS `Config`.
 
     This is the single seam between the engine and the CMS settings page. It
-    reads `config.data["api"]` and nothing else, so the engine never learns
-    about passwords, session secrets or any other part of that file.
+    reads `config.data["api"]` -- and, for the fallback chain, the curated
+    `config.data["models"]` list -- and nothing else, so the engine never
+    learns about passwords, session secrets or any other part of that file.
     """
-    api = (getattr(config, "data", None) or {}).get("api") or {}
+    data = getattr(config, "data", None) or {}
+    api = data.get("api") or {}
     configure(url=api.get("url") or "",
               key=api.get("key") or "",
               model=api.get("model") or "")
+
+    # The fallback chain: every curated backup provider except the primary
+    # itself, in the order the owner curated them. A config without the list
+    # clears whatever a previous config left behind -- a chain must never
+    # outlive the settings it came from.
+    url_now, _, model_now = credentials()
+    chain = []
+    for entry in data.get("models") or []:
+        if not isinstance(entry, dict):
+            continue
+        f_url = _normalise_url(str(entry.get("url") or ""))
+        f_key = str(entry.get("key") or "").strip()
+        f_model = str(entry.get("name") or "").strip()
+        if not (f_url and f_key and f_model):
+            continue
+        if (f_url, f_model) == (url_now, model_now):
+            continue  # the primary is tried first anyway
+        chain.append({"url": f_url, "key": f_key, "model": f_model})
+    set_fallbacks(chain)
 
 
 def credentials() -> tuple[str, str, str]:
@@ -174,6 +195,41 @@ def has_key() -> bool:
         return bool(_settings["key"])
 
 
+# ── the provider fallback chain (SELF-HEAL) ──────────────────────────
+# One endpoint is one point of failure: measured against the owner's own
+# keys, four of five configured providers answered 403/429/503 on the same
+# day, and a build pinned to the first of them died mid-program. The
+# settings page already maintains a curated list of alternative providers
+# (`Config.data["models"]`, rows of {name, url, key}); `use_config` turns
+# that list into an ordered chain and `ask_ai` walks it when the primary
+# endpoint is out. Thread-safe like `_settings`; module-global like it too.
+_fallbacks: list[dict] = []
+
+
+def set_fallbacks(models) -> None:
+    """Replace the fallback chain with `models` ({url, key, model} rows)."""
+    rows = []
+    for entry in models or []:
+        if not isinstance(entry, dict):
+            continue
+        url = _normalise_url(str(entry.get("url") or ""))
+        key = str(entry.get("key") or "").strip()
+        model = str(entry.get("model") or "").strip()
+        if url and key and model:
+            rows.append({"url": url, "key": key, "model": model})
+    _fallbacks[:] = rows
+
+
+def fallbacks() -> list[tuple[str, str, str]]:
+    """The (url, key, model) backups, in order, primary excluded."""
+    return [(row["url"], row["key"], row["model"]) for row in _fallbacks]
+
+
+def clear_fallbacks() -> None:
+    """Empty the chain -- tests and callers that change identity use this."""
+    _fallbacks[:] = []
+
+
 def describe_endpoint() -> str:
     """
     The endpoint in a form safe to log: URL and model, never the key.
@@ -184,6 +240,12 @@ def describe_endpoint() -> str:
 MAX_RETRIES = int(os.environ.get("LAZARUS_MAX_RETRIES", "4"))
 TIMEOUT = int(os.environ.get("LAZARUS_TIMEOUT", "180"))
 
+# A backup endpoint inherits a capped budget, not the primary's full curve:
+# if the primary burned five attempts dying, a backup that needs five more
+# is not a backup, it is a second outage. Two attempts is enough to ride out
+# a blip; the chain moves on instead of compounding the wait.
+FALLBACK_RETRIES = int(os.environ.get("LAZARUS_FALLBACK_RETRIES", "2"))
+
 # A reasoning model that runs out of budget mid-thought returns empty content
 # (finish_reason == "length"). When that happens ask_ai grows the budget and
 # retries instead of burning every attempt on the same truncated reply; this
@@ -191,7 +253,7 @@ TIMEOUT = int(os.environ.get("LAZARUS_TIMEOUT", "180"))
 MAX_OUTPUT_TOKENS = int(os.environ.get("LAZARUS_MAX_OUTPUT_TOKENS", "16000"))
 
 # Populated by the callers so a run can report how much it cost.
-STATS = {"calls": 0, "retries": 0, "failures": 0}
+STATS = {"calls": 0, "retries": 0, "failures": 0, "fallbacks": 0}
 _stats_lock = threading.Lock()
 
 _thread_local = threading.local()
@@ -291,6 +353,12 @@ def ask_ai(
 
     Raises AIError on failure -- it never returns an error string, because a
     caller cannot tell such a string apart from a genuine answer.
+
+    When a fallback chain is configured (the settings page's curated models
+    list), a primary endpoint that dies hands the call to the next provider
+    in line: each backup gets its own bounded retry budget, every hand-over
+    is announced to the retry listener and counted, and the error a fully
+    dead chain raises says how many endpoints were tried.
     """
     url, key, model = credentials()
     if not key:
@@ -301,6 +369,39 @@ def ask_ai(
 
     retries = MAX_RETRIES if retries is None else retries
 
+    chain = [(url, key, model)] + fallbacks()
+    last: AIError | None = None
+    for index, (c_url, c_key, c_model) in enumerate(chain):
+        budget = retries if index == 0 else min(retries, FALLBACK_RETRIES)
+        try:
+            return _send(c_url, c_key, c_model, prompt, system,
+                         temperature=temperature, max_tokens=max_tokens,
+                         retries=budget)
+        except AIError as exc:
+            last = exc
+            if index + 1 < len(chain):
+                _bump("fallbacks")
+                _notify_retry("fallback", index + 2, len(chain), 0.0)
+
+    if len(chain) > 1:
+        raise AIError(f"failed on {len(chain)} endpoint(s); "
+                      f"the last error was: {last}")
+    assert last is not None  # the loop always raises exactly once
+    raise last
+
+
+def _send(
+    url: str,
+    key: str,
+    model: str,
+    prompt: str,
+    system: str,
+    *,
+    temperature: float,
+    max_tokens: int,
+    retries: int,
+) -> str:
+    """One endpoint, one bounded retry loop -- the whole transport."""
     headers = {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
