@@ -77,8 +77,14 @@ def sleeps(monkeypatch):
 
 @pytest.fixture
 def clean_fallbacks():
-    """No test may leak its chain into another test."""
+    """No test may leak its chain (or its promoted primary) into another.
+
+    The failover walk promotes an endpoint that answered into `_settings`
+    -- module-global by design -- so a fixture that only cleared the chain
+    would leave the next test's `set_fallbacks` dropping its backup as
+    "the primary". Both are reset."""
     lib.clear_fallbacks()
+    lib.configure(url="http://stub-primary/v1", key="stub", model="stub")
     yield
     lib.clear_fallbacks()
 
@@ -182,7 +188,7 @@ def test_use_config_with_no_models_list_clears_the_chain(clean_fallbacks):
     lib.set_fallbacks([{"url": "http://stale/v1/", "key": "k9",
                         "model": "m9"}])
     lib.use_config(Config())
-    assert lib.fallbacks() == [], \
+    assert lib.fallbacks() == (), \
         "a config without a models list must not keep a stale chain alive"
 
 
