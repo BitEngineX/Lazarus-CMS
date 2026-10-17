@@ -220,8 +220,10 @@ def test_render_site_produces_index_plus_one_page_per_screen(tmp_path):
     assert "رستوران نمونه" in index          # the site name, from the brief
     assert 'dir="rtl"' in index               # Persian content language
     assert "/api/menu" in index               # the endpoint table, probed live
-    # Escaped, rule-based HTML: no fetch() unless it is the widget's own.
-    assert index.count("fetch(") <= 1
+    # QB-LIVE-010: one shared live script per page -- the honest API probe
+    # plus the collection renderer. No other fetch exists on the page.
+    assert index.count("<script>") == 1
+    assert index.count("fetch(") == 2
 
 
 # ══════════════════════════════════════════════════════════════════════
