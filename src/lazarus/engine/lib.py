@@ -111,6 +111,13 @@ _settings = {
     "model": os.environ.get("LAZARUS_MODEL", DEFAULT_MODEL),
 }
 
+# The failover chain (SELF-HEAL, 2026-10). The settings page saves every
+# model entry the user adds; before this, `use_config` read only `api` and
+# the rest were decoration -- a dead primary meant a dead build even when
+# three working endpoints sat in the same file. Filled by `use_config`
+# from `config["models"]`, ordered, deduped, primary excluded.
+_fallbacks: list[dict] = []
+
 
 def _normalise_url(url: str) -> str:
     """
@@ -148,13 +155,62 @@ def use_config(config) -> None:
     Take the endpoint from a CMS `Config`.
 
     This is the single seam between the engine and the CMS settings page. It
-    reads `config.data["api"]` and nothing else, so the engine never learns
-    about passwords, session secrets or any other part of that file.
+    reads `config.data["api"]` and `config.data["models"]` -- the api entry
+    becomes the primary endpoint, every usable models entry becomes a
+    failover candidate -- and nothing else, so the engine never learns about
+    passwords, session secrets or any other part of that file.
     """
-    api = (getattr(config, "data", None) or {}).get("api") or {}
+    data = getattr(config, "data", None) or {}
+    api = data.get("api") or {}
     configure(url=api.get("url") or "",
               key=api.get("key") or "",
               model=api.get("model") or "")
+    set_fallbacks(data.get("models") or [])
+
+
+def _candidate(entry) -> dict | None:
+    """Normalise one models-list entry into a failover candidate."""
+    if not isinstance(entry, dict):
+        return None
+    url = _normalise_url(entry.get("url") or "")
+    key = (entry.get("key") or "").strip()
+    if not url or not key:
+        return None
+    model = (entry.get("model") or entry.get("name") or "").strip()
+    return {"url": url, "key": key, "model": model}
+
+
+def set_fallbacks(entries) -> None:
+    """
+    Replace the failover chain from raw saved entries.
+
+    Entries without a url or a key cannot answer a call and are dropped;
+    duplicates -- the settings page happily saves the same endpoint twice --
+    and the primary itself are dropped, so a handover never retries an
+    endpoint the walk has already left behind.
+    """
+    global _fallbacks
+    chain: list[dict] = []
+    with _settings_lock:
+        primary = (_settings["url"], _settings["key"], _settings["model"])
+        for entry in entries or []:
+            cand = _candidate(entry)
+            if cand is None:
+                continue
+            ident = (cand["url"], cand["key"], cand["model"])
+            if ident == primary:
+                continue
+            if any(ident == (f["url"], f["key"], f["model"])
+                   for f in chain):
+                continue
+            chain.append(cand)
+        _fallbacks = chain
+
+
+def fallbacks() -> tuple[dict, ...]:
+    """The current failover chain, read-only copy, primary excluded."""
+    with _settings_lock:
+        return tuple(dict(f) for f in _fallbacks)
 
 
 def credentials() -> tuple[str, str, str]:
@@ -291,6 +347,14 @@ def ask_ai(
 
     Raises AIError on failure -- it never returns an error string, because a
     caller cannot tell such a string apart from a genuine answer.
+
+    SELF-HEAL failover: the call goes to the current primary endpoint first.
+    If that endpoint is out -- its own retries exhausted -- the saved
+    fallback chain is walked (fewer retries each, so the handover is fast),
+    and a fallback that answers is promoted to primary for the rest of the
+    run: the next call starts where the last one succeeded. When every
+    candidate is dead the error names them all, so the user sees the full
+    picture instead of the last 503.
     """
     url, key, model = credentials()
     if not key:
@@ -301,6 +365,62 @@ def ask_ai(
 
     retries = MAX_RETRIES if retries is None else retries
 
+    primary = {"url": url, "key": key, "model": model}
+    chain = [primary]
+    seen = {(primary["url"], primary["key"], primary["model"])}
+    for cand in fallbacks():
+        ident = (cand["url"], cand["key"], cand["model"])
+        if ident not in seen:
+            seen.add(ident)
+            chain.append(cand)
+
+    errors: list[str] = []
+    last_exc: AIError | None = None
+    for index, cand in enumerate(chain):
+        # The primary keeps the caller's full retry budget; a fallback gets
+        # a short one -- it exists to answer while another endpoint cannot,
+        # not to be retried into the same wall.
+        cand_retries = retries if index == 0 else min(2, retries)
+        try:
+            content = _send_one(
+                cand["url"], cand["key"], cand["model"],
+                prompt, system, temperature, max_tokens,
+                retries=cand_retries)
+        except AIError as exc:
+            last_exc = exc
+            errors.append(f"{cand['url']} ({cand['model'] or 'default'}): "
+                          f"{exc}")
+            if index + 1 < len(chain):
+                _notify_retry("fallback", index + 2, len(chain), 0)
+            continue
+        if index > 0:
+            # Sticky promotion: this endpoint answered, so the rest of the
+            # run starts here instead of re-paying the dead primary's
+            # retries on every call.
+            with _settings_lock:
+                _settings["url"] = cand["url"]
+                _settings["key"] = cand["key"]
+                _settings["model"] = cand["model"]
+        return content
+
+    if len(chain) == 1:
+        # The historical single-endpoint contract, unchanged: the original
+        # exception object goes up verbatim, so every existing caller and
+        # test reads the exact message it always read.
+        raise last_exc if last_exc is not None else AIError("unknown error")
+    raise AIError("all "
+                  + str(len(chain))
+                  + " configured endpoints failed | "
+                  + " || ".join(errors))
+
+
+def _send_one(url: str, key: str, model: str, prompt: str, system: str,
+              temperature: float, max_tokens: int,
+              *, retries: int) -> str:
+    """
+    One endpoint's full retry contract. Raises AIError when THIS endpoint
+    is out of attempts; the failover walk above decides what that means.
+    """
     headers = {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
@@ -414,7 +534,7 @@ def ask_ai(
         # The original code fell back to reasoning_content but compared the
         # result against None, so an empty string counted as success. The
         # field name also varies by gateway -- some send "reasoning_content",
-        # some "reasoning" -- so both are tried before giving up.
+        # some send "reasoning" -- so both are tried before giving up.
         if not (content or "").strip():
             content = (message.get("reasoning_content")
                        or message.get("reasoning") or "")

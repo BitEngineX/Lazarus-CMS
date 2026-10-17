@@ -210,6 +210,7 @@ class Registry:
             "network": "خطای شبکه",
             "empty": "پاسخ خالی مدل",
             "retry": "تلاش مجدد",
+            "fallback": "رفتن به ارائه‌دهندهٔ جایگزین",
         }
 
         def on_retry(kind: str, try_no: int, total: int, wait: float) -> None:
