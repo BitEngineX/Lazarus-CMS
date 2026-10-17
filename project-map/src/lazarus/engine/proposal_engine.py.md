@@ -447,3 +447,9 @@
 ## بسته‌شدن PB-09 (PR #67)
 
 پنجرهٔ نفی محدود: `_negation_cancels` (۴۰ نویسه پیش از hit؛ no/not/without/excluded/out of scope + بدون/نباید/فاقد/جز) و `_denial_hit` (اولین ذکر مثبت) در گیت payments/auth و در cross_check پایگاه‌داده — «no payments» و «does not use MySQL» انکارند نه ذکر؛ نفی دوردست حاکم نیست و ذکر مثبت همچنان تضاد است. تست قدیمی proposal_gates که رفتار باگ‌دار را قفل کرده بود به هر دو نیمهٔ صادق بازنویسی شد. پروب‌ها: `tests/test_pb09_negation.py`.
+
+## به‌روزرسانی STATE — STANDARD-CAPS-012: سقف سخت مراحل پروپوزال استاندارد (2026-10-18)
+
+> نویسنده: عامل A · PR: #74 (feat/standard-proposal-caps)
+
+`build_proposal()` اکنون پارامتر `budget` دارد (پیش‌فرض `Budget.standard()` کپ‌دار) و هر مرحله سنجهٔ خودش را start/stop می‌کند: brief → `meter("brief")`، fill → `meter("fill")`، audit → `meter("audit")` و یک سنجهٔ `meter("repair")` روی کل فاز repair (نه هر دور). کال brief و audit روی thread ارکستراتور رزرو می‌شوند؛ `_fill_section` و `_repair_one` چون روی worker thread اجرا می‌شوند، رزرو را **داخل خود worker** نصب می‌کنند (seam رزرو thread-local است؛ تست اختصاصی `test_fill_workers_route_sends_through_the_reservation` میز attempts متر را قفل می‌کند). قرارداد دگریـد به‌جای مرگ: شکست/اتمام بودجهٔ brief → `_fallback_brief` قاعده‌محور مشترک با پرچم `brief_degraded: True` (سند کامل به session می‌رسد، نه استثنای خام)؛ `fill_all` سکشن‌های BudgetExceeded را مثل AIError با خط «section unavailable» رد می‌کند؛ audit پس از BudgetExceeded وضعیت `partial` صادق می‌دهد و cross-check قطعی همچنان اجرا شده؛ دورهای repair با بودجهٔ سوخته صفر بازنویسی و بدون استثنا تمام می‌شوند. `budget.save()` تلهمتری مراحل را کنار سند می‌نویسد. تست‌ها: `tests/test_standard_proposal_caps.py` (۸ پروب)؛ دو قرارداد قدیمی به‌روز شدند (`test_standard_budget_has_no_caps` → `test_standard_budget_caps_the_proposal_stages`، stubهای stop_signal به امضای **k).

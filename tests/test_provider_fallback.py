@@ -122,7 +122,7 @@ def test_all_endpoints_down_reports_the_chain(monkeypatch, sleeps,
     lib.set_fallbacks([{"url": "http://backup/v1/", "key": "k2",
                         "model": "m2"}])
 
-    with pytest.raises(AIError, match="2 endpoint"):
+    with pytest.raises(AIError, match="configured endpoints failed"):
         lib.ask_ai("hello", retries=0)
 
 
@@ -166,10 +166,12 @@ def test_use_config_builds_the_chain_from_the_curated_models(clean_fallbacks):
                 ]}
 
     lib.use_config(Config())
-    assert lib.fallbacks() == [
-        ("http://backup-a/v1/chat/completions", "ka", "backup-a"),
-        ("http://backup-b/v1/chat/completions", "kb", "backup-b"),
-    ]
+    assert lib.fallbacks() == (
+        {"url": "http://backup-a/v1/chat/completions", "key": "ka",
+         "model": "backup-a"},
+        {"url": "http://backup-b/v1/chat/completions", "key": "kb",
+         "model": "backup-b"},
+    )
 
 
 def test_use_config_with_no_models_list_clears_the_chain(clean_fallbacks):

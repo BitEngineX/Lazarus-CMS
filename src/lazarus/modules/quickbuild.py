@@ -384,11 +384,166 @@ _WIDGET_JS = """
 """
 
 
+# QB-LIVE-010: one shared script per page. It keeps the honest API probe
+# (the `#live-status` widget above) and adds the live renderers the
+# `data-live-*` sections bind to. Every fetched value enters the DOM through
+# `textContent` -- the same guarantee the escaped server-side context gives.
+_LIVE_JS = """
+(function(){
+  "use strict";
+  function pick(o,keys){for(var i=0;i<keys.length;i++){var v=o[keys[i]];
+    if(v!=null&&v!=="")return v}return null}
+  function idOf(item){return pick(item,["id","Id","ID","_id"])}
+  function getJSON(path){
+    return fetch(path,{headers:{"Accept":"application/json"}})
+      .then(function(r){
+        if(!r.ok)throw new Error("HTTP "+r.status);
+        return r.json();
+      });
+  }
+  function listOf(data){
+    if(Array.isArray(data))return data;
+    if(data&&Array.isArray(data.items))return data.items;
+    if(data&&Array.isArray(data.results))return data.results;
+    if(data&&Array.isArray(data.data))return data.data;
+    return null;
+  }
+  function card(item,detailPage){
+    var id=idOf(item);
+    var el=document.createElement(detailPage&&id?"a":"div");
+    el.className="card";
+    if(detailPage&&id){el.href=detailPage+"?id="+encodeURIComponent(id)}
+    var h=document.createElement("h3");
+    h.textContent=pick(item,["title","name","heading"])||"(untitled)";
+    el.appendChild(h);
+    var p=document.createElement("p");
+    var text=pick(item,["summary","description","excerpt","body","content"]);
+    if(text!=null){text=String(text);
+      p.textContent=text.length>160?text.slice(0,157)+"…":text}
+    el.appendChild(p);
+    return el;
+  }
+  function fillList(section){
+    var path=section.getAttribute("data-live-endpoint");
+    var limit=parseInt(section.getAttribute("data-live-limit")||"0",10);
+    var detail=section.getAttribute("data-live-detail")||"";
+    getJSON(path).then(function(data){
+      var items=listOf(data);
+      if(!items)throw new Error("the API did not return a list");
+      section.textContent="";
+      if(!items.length){
+        var empty=document.createElement("p");
+        empty.className="status";
+        empty.textContent="the collection is empty";
+        section.appendChild(empty);return;
+      }
+      var grid=document.createElement("div");grid.className="grid";
+      (limit>0?items.slice(0,limit):items).forEach(function(item){
+        grid.appendChild(card(item,detail));
+      });
+      section.appendChild(grid);
+    }).catch(function(err){
+      section.textContent="";
+      var p=document.createElement("p");
+      p.className="status err";
+      p.textContent=path+" -> "+err.message;
+      section.appendChild(p);
+    });
+  }
+  function fillItem(section){
+    var path=section.getAttribute("data-endpoint");
+    var id=new URLSearchParams(window.location.search).get("id");
+    getJSON(path).then(function(data){
+      var items=listOf(data);
+      if(!items)throw new Error("the API did not return a list");
+      var item=null;
+      for(var i=0;i<items.length;i++){
+        if(String(idOf(items[i]))===String(id)){item=items[i];break}
+      }
+      if(!item&&items.length)item=items[0];
+      if(!item)throw new Error("the collection is empty");
+      var title=document.querySelector("[data-live-title]");
+      if(title)title.textContent=pick(item,["title","name","heading"])
+        ||"(untitled)";
+      var body=section.querySelector("[data-live-body]");
+      if(body){body.textContent="";
+        var text=String(pick(item,["body","content","description","summary"])||"");
+        text.split("\\n").forEach(function(par){
+          if(par.trim()){var p=document.createElement("p");
+            p.textContent=par.trim();body.appendChild(p)}
+        });
+      }
+      var loading=section.querySelector("[data-live-loading]");
+      if(loading&&loading.parentNode)loading.parentNode.removeChild(loading);
+    }).catch(function(err){
+      var p=document.querySelector("#live-item [data-live-loading]");
+      if(p){p.className="status err";p.textContent=path+" -> "+err.message}
+    });
+  }
+  Array.prototype.forEach.call(
+    document.querySelectorAll("[data-live-endpoint]"),fillList);
+  var item=document.getElementById("live-item");
+  if(item)fillItem(item);
+  var el=document.getElementById("live-status");
+  if(!el)return;
+  var probePath=el.textContent.replace(/^loading/,"").replace("\\u2026","").trim();
+  fetch(probePath,{headers:{"Accept":"application/json"}})
+    .then(function(res){return res.text().then(function(body){
+      var out=document.getElementById("live-data");
+      if(res.status>=500){el.textContent="the API answered "+res.status;
+        el.className="status err";return}
+      el.textContent="live: "+probePath+" answered "+res.status;
+      el.className="status ok";
+      if(out){out.hidden=false;out.textContent=body.slice(0,2000)}
+    })})
+    .catch(function(err){
+      el.textContent="the API is not reachable ("+err+")";
+      el.className="status err";
+    });
+})();
+"""
+
+
 # ─────────────────────────── page bodies ───────────────────────────
 #
 # One builder per template. Each returns the <main> inner HTML; the shared
 # skeleton (below) wraps them with header, CSS and the footer. Builders read
 # only escaped context data.
+#
+# QB-LIVE-010: when the blueprint exposes a readable GET collection, the
+# list/detail/home bodies bind to it with a `data-live-*` section and the
+# shared script renders the site's real items client-side. No model calls --
+# the lever that keeps quick builds instant still holds. A page whose
+# blueprint has no readable endpoint keeps its static body; nothing pretends.
+
+
+def _collection_endpoint(ctx: dict, screen: dict) -> str:
+    """
+    The GET path a live section binds to, or "" when none qualifies.
+
+    Placeholder paths (`/api/posts/{id}`) are never bound -- fetching one
+    without substituting an id would 404 on every page load. Among the
+    readable paths, the one sharing the most words with the screen's own
+    name wins, so a "Post list" screen binds `/api/posts` even when another
+    GET endpoint is declared first.
+    """
+    gets = [e for e in ctx["endpoints"] if e["method"] == "GET"]
+
+    def templated(path: str) -> bool:
+        return any(ch in path for ch in "{}<>:?")
+
+    free = [e for e in gets if not templated(e["path"])]
+    if not free:
+        return ""
+    words = set(re.findall(r"[a-z]+", " ".join(
+        str(screen.get(k) or "")
+        for k in ("id", "name", "route", "purpose")).lower()))
+
+    def score(e: dict) -> int:
+        return len(words & set(re.findall(r"[a-z]+", e["path"].lower())))
+
+    return max(free, key=score)["path"]
+
 
 def _cards(items: list[tuple[str, str]]) -> str:
     cards = "".join(f"<div class=\"card\"><h3>{_esc(t)}</h3><p>{_esc(d)}</p></div>"
@@ -397,28 +552,56 @@ def _cards(items: list[tuple[str, str]]) -> str:
         "<p class=\"status\">nothing to show yet</p>"
 
 
+def _live_list(endpoint: str, detail_slug: str = "",
+               limit: int = 0) -> str:
+    """A section the shared script fills with the collection's real items."""
+    attrs = (f"<section data-live-endpoint=\"{_esc(endpoint)}\""
+             + (f" data-live-detail=\"{_esc(detail_slug)}\"" if detail_slug else "")
+             + (f" data-live-limit=\"{limit}\"" if limit else "") + ">")
+    return (attrs
+            + f"<p class=\"status\" data-live-loading>loading {_esc(endpoint)} …</p>"
+            + "</section>")
+
+
 def _body_home(ctx: dict, entry: dict) -> str:
     features = [(f"Feature {i + 1}", text) for i, text
                 in enumerate(ctx["features"])] or []
+    endpoint = _collection_endpoint(ctx, entry["screen"])
+    preview = _live_list(endpoint, entry.get("detail_slug") or "", 3) \
+        if endpoint else ""
     return (f"<div class=\"hero\"><h1>{_esc(ctx['site_name'])}</h1>"
             f"<p>{_esc(ctx['tagline'])}</p></div>"
+            + preview
             + _cards(features)
             + _api_section(ctx))
 
 
 def _body_list(ctx: dict, entry: dict) -> str:
-    screen = entry["screen"]
-    items = [(f"#{i + 1}", str(screen.get("purpose")
-                               or "an entry of this collection"))
-             for i in range(6)]
+    endpoint = _collection_endpoint(ctx, entry["screen"])
+    if not endpoint:
+        # No readable collection: keep the honest static body.
+        screen = entry["screen"]
+        items = [(f"#{i + 1}", str(screen.get("purpose")
+                                   or "an entry of this collection"))
+                 for i in range(6)]
+        return (f"<div class=\"hero\"><h1>{_esc(entry['title'])}</h1></div>"
+                + _cards(items)
+                + _api_section(ctx))
     return (f"<div class=\"hero\"><h1>{_esc(entry['title'])}</h1></div>"
-            + _cards(items)
+            + _live_list(endpoint, entry.get("detail_slug") or "")
             + _api_section(ctx))
 
 
 def _body_detail(ctx: dict, entry: dict) -> str:
-    return (f"<div class=\"hero\"><h1>{_esc(entry['title'])}</h1></div>"
-            f"<section><p class=\"status\">{_esc(entry['screen'].get('purpose') or 'the full item, fetched from the API')}</p></section>"
+    endpoint = _collection_endpoint(ctx, entry["screen"])
+    if not endpoint:
+        return (f"<div class=\"hero\"><h1>{_esc(entry['title'])}</h1></div>"
+                f"<section><p class=\"status\">{_esc(entry['screen'].get('purpose') or 'the full item, fetched from the API')}</p></section>"
+                + _api_section(ctx))
+    return (f"<div class=\"hero\"><h1 data-live-title>{_esc(entry['title'])}</h1></div>"
+            f"<section id=\"live-item\" data-endpoint=\"{_esc(endpoint)}\">"
+            f"<p class=\"status\" data-live-loading>loading the item …</p>"
+            f"<div data-live-body></div></section>"
             + _api_section(ctx))
 
 
@@ -504,8 +687,20 @@ _BODIES = {
 }
 
 
+def _detail_slug(plan: list[dict]) -> str:
+    """The site's detail page slug, for cards that link to one item."""
+    for entry in plan:
+        if entry["template"] == "detail":
+            return entry["slug"]
+    return ""
+
+
 def _page(ctx: dict, pages: list[dict], entry: dict) -> str:
     """One complete HTML document: skeleton + the template's body."""
+    # QB-LIVE-010: the detail page this site's cards should link to. The
+    # plan is computed once per site, so the copy stays read-only for the
+    # caller's entry.
+    entry = dict(entry, detail_slug=_detail_slug(pages))
     body = _BODIES[entry["template"]](ctx, entry)
     # The dir attribute is computed outside the f-string expression: a backslash
     # inside an f-string expression part is a SyntaxError on Python < 3.12
@@ -522,7 +717,7 @@ def _page(ctx: dict, pages: list[dict], entry: dict) -> str:
         f"{_nav(ctx, pages, entry['slug'])}\n"
         f"<main>{body}</main>\n"
         f"<footer>built with Lazarus · fast mode</footer>\n"
-        f"<script>{_WIDGET_JS}</script>\n</body>\n</html>\n")
+        f"<script>{_LIVE_JS}</script>\n</body>\n</html>\n")
 
 
 # ══════════════════════════════════════════════════════════════════════

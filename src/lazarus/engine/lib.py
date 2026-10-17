@@ -111,6 +111,13 @@ _settings = {
     "model": os.environ.get("LAZARUS_MODEL", DEFAULT_MODEL),
 }
 
+# The failover chain (SELF-HEAL, 2026-10). The settings page saves every
+# model entry the user adds; before this, `use_config` read only `api` and
+# the rest were decoration -- a dead primary meant a dead build even when
+# three working endpoints sat in the same file. Filled by `use_config`
+# from `config["models"]`, ordered, deduped, primary excluded.
+_fallbacks: list[dict] = []
+
 
 def _normalise_url(url: str) -> str:
     """
@@ -148,34 +155,68 @@ def use_config(config) -> None:
     Take the endpoint from a CMS `Config`.
 
     This is the single seam between the engine and the CMS settings page. It
-    reads `config.data["api"]` -- and, for the fallback chain, the curated
-    `config.data["models"]` list -- and nothing else, so the engine never
-    learns about passwords, session secrets or any other part of that file.
+    reads `config.data["api"]` and `config.data["models"]` -- the api entry
+    becomes the primary endpoint, every usable models entry becomes a
+    failover candidate -- and nothing else, so the engine never learns about
+    passwords, session secrets or any other part of that file.
     """
     data = getattr(config, "data", None) or {}
     api = data.get("api") or {}
     configure(url=api.get("url") or "",
               key=api.get("key") or "",
               model=api.get("model") or "")
+    set_fallbacks(data.get("models") or [])
 
-    # The fallback chain: every curated backup provider except the primary
-    # itself, in the order the owner curated them. A config without the list
-    # clears whatever a previous config left behind -- a chain must never
-    # outlive the settings it came from.
-    url_now, _, model_now = credentials()
-    chain = []
-    for entry in data.get("models") or []:
-        if not isinstance(entry, dict):
-            continue
-        f_url = _normalise_url(str(entry.get("url") or ""))
-        f_key = str(entry.get("key") or "").strip()
-        f_model = str(entry.get("name") or "").strip()
-        if not (f_url and f_key and f_model):
-            continue
-        if (f_url, f_model) == (url_now, model_now):
-            continue  # the primary is tried first anyway
-        chain.append({"url": f_url, "key": f_key, "model": f_model})
-    set_fallbacks(chain)
+
+def _candidate(entry) -> dict | None:
+    """Normalise one models-list entry into a failover candidate."""
+    if not isinstance(entry, dict):
+        return None
+    url = _normalise_url(entry.get("url") or "")
+    key = (entry.get("key") or "").strip()
+    if not url or not key:
+        return None
+    model = (entry.get("model") or entry.get("name") or "").strip()
+    return {"url": url, "key": key, "model": model}
+
+
+def set_fallbacks(entries) -> None:
+    """
+    Replace the failover chain from raw saved entries.
+
+    Entries without a url or a key cannot answer a call and are dropped;
+    duplicates -- the settings page happily saves the same endpoint twice --
+    and the primary itself are dropped, so a handover never retries an
+    endpoint the walk has already left behind.
+    """
+    global _fallbacks
+    chain: list[dict] = []
+    with _settings_lock:
+        primary = (_settings["url"], _settings["key"], _settings["model"])
+        for entry in entries or []:
+            cand = _candidate(entry)
+            if cand is None:
+                continue
+            ident = (cand["url"], cand["key"], cand["model"])
+            if ident == primary:
+                continue
+            if any(ident == (f["url"], f["key"], f["model"])
+                   for f in chain):
+                continue
+            chain.append(cand)
+        _fallbacks = chain
+
+
+def clear_fallbacks() -> None:
+    """Empty the chain -- callers that change identity use this."""
+    global _fallbacks
+    _fallbacks = []
+
+
+def fallbacks() -> tuple[dict, ...]:
+    """The current failover chain, read-only copy, primary excluded."""
+    with _settings_lock:
+        return tuple(dict(f) for f in _fallbacks)
 
 
 def credentials() -> tuple[str, str, str]:
@@ -195,41 +236,6 @@ def has_key() -> bool:
         return bool(_settings["key"])
 
 
-# ── the provider fallback chain (SELF-HEAL) ──────────────────────────
-# One endpoint is one point of failure: measured against the owner's own
-# keys, four of five configured providers answered 403/429/503 on the same
-# day, and a build pinned to the first of them died mid-program. The
-# settings page already maintains a curated list of alternative providers
-# (`Config.data["models"]`, rows of {name, url, key}); `use_config` turns
-# that list into an ordered chain and `ask_ai` walks it when the primary
-# endpoint is out. Thread-safe like `_settings`; module-global like it too.
-_fallbacks: list[dict] = []
-
-
-def set_fallbacks(models) -> None:
-    """Replace the fallback chain with `models` ({url, key, model} rows)."""
-    rows = []
-    for entry in models or []:
-        if not isinstance(entry, dict):
-            continue
-        url = _normalise_url(str(entry.get("url") or ""))
-        key = str(entry.get("key") or "").strip()
-        model = str(entry.get("model") or "").strip()
-        if url and key and model:
-            rows.append({"url": url, "key": key, "model": model})
-    _fallbacks[:] = rows
-
-
-def fallbacks() -> list[tuple[str, str, str]]:
-    """The (url, key, model) backups, in order, primary excluded."""
-    return [(row["url"], row["key"], row["model"]) for row in _fallbacks]
-
-
-def clear_fallbacks() -> None:
-    """Empty the chain -- tests and callers that change identity use this."""
-    _fallbacks[:] = []
-
-
 def describe_endpoint() -> str:
     """
     The endpoint in a form safe to log: URL and model, never the key.
@@ -239,12 +245,6 @@ def describe_endpoint() -> str:
 
 MAX_RETRIES = int(os.environ.get("LAZARUS_MAX_RETRIES", "4"))
 TIMEOUT = int(os.environ.get("LAZARUS_TIMEOUT", "180"))
-
-# A backup endpoint inherits a capped budget, not the primary's full curve:
-# if the primary burned five attempts dying, a backup that needs five more
-# is not a backup, it is a second outage. Two attempts is enough to ride out
-# a blip; the chain moves on instead of compounding the wait.
-FALLBACK_RETRIES = int(os.environ.get("LAZARUS_FALLBACK_RETRIES", "2"))
 
 # A reasoning model that runs out of budget mid-thought returns empty content
 # (finish_reason == "length"). When that happens ask_ai grows the budget and
@@ -354,11 +354,13 @@ def ask_ai(
     Raises AIError on failure -- it never returns an error string, because a
     caller cannot tell such a string apart from a genuine answer.
 
-    When a fallback chain is configured (the settings page's curated models
-    list), a primary endpoint that dies hands the call to the next provider
-    in line: each backup gets its own bounded retry budget, every hand-over
-    is announced to the retry listener and counted, and the error a fully
-    dead chain raises says how many endpoints were tried.
+    SELF-HEAL failover: the call goes to the current primary endpoint first.
+    If that endpoint is out -- its own retries exhausted -- the saved
+    fallback chain is walked (fewer retries each, so the handover is fast),
+    and a fallback that answers is promoted to primary for the rest of the
+    run: the next call starts where the last one succeeded. When every
+    candidate is dead the error names them all, so the user sees the full
+    picture instead of the last 503.
     """
     url, key, model = credentials()
     if not key:
@@ -369,39 +371,63 @@ def ask_ai(
 
     retries = MAX_RETRIES if retries is None else retries
 
-    chain = [(url, key, model)] + fallbacks()
-    last: AIError | None = None
-    for index, (c_url, c_key, c_model) in enumerate(chain):
-        budget = retries if index == 0 else min(retries, FALLBACK_RETRIES)
+    primary = {"url": url, "key": key, "model": model}
+    chain = [primary]
+    seen = {(primary["url"], primary["key"], primary["model"])}
+    for cand in fallbacks():
+        ident = (cand["url"], cand["key"], cand["model"])
+        if ident not in seen:
+            seen.add(ident)
+            chain.append(cand)
+
+    errors: list[str] = []
+    last_exc: AIError | None = None
+    for index, cand in enumerate(chain):
+        # The primary keeps the caller's full retry budget; a fallback gets
+        # a short one -- it exists to answer while another endpoint cannot,
+        # not to be retried into the same wall.
+        cand_retries = retries if index == 0 else min(2, retries)
         try:
-            return _send(c_url, c_key, c_model, prompt, system,
-                         temperature=temperature, max_tokens=max_tokens,
-                         retries=budget)
+            content = _send_one(
+                cand["url"], cand["key"], cand["model"],
+                prompt, system, temperature, max_tokens,
+                retries=cand_retries)
         except AIError as exc:
-            last = exc
+            last_exc = exc
+            errors.append(f"{cand['url']} ({cand['model'] or 'default'}): "
+                          f"{exc}")
             if index + 1 < len(chain):
                 _bump("fallbacks")
-                _notify_retry("fallback", index + 2, len(chain), 0.0)
+                _notify_retry("fallback", index + 2, len(chain), 0)
+            continue
+        if index > 0:
+            # Sticky promotion: this endpoint answered, so the rest of the
+            # run starts here instead of re-paying the dead primary's
+            # retries on every call.
+            with _settings_lock:
+                _settings["url"] = cand["url"]
+                _settings["key"] = cand["key"]
+                _settings["model"] = cand["model"]
+        return content
 
-    if len(chain) > 1:
-        raise AIError(f"failed on {len(chain)} endpoint(s); "
-                      f"the last error was: {last}")
-    assert last is not None  # the loop always raises exactly once
-    raise last
+    if len(chain) == 1:
+        # The historical single-endpoint contract, unchanged: the original
+        # exception object goes up verbatim, so every existing caller and
+        # test reads the exact message it always read.
+        raise last_exc if last_exc is not None else AIError("unknown error")
+    raise AIError("all "
+                  + str(len(chain))
+                  + " configured endpoints failed | "
+                  + " || ".join(errors))
 
 
-def _send(
-    url: str,
-    key: str,
-    model: str,
-    prompt: str,
-    system: str,
-    *,
-    temperature: float,
-    max_tokens: int,
-    retries: int,
-) -> str:
-    """One endpoint, one bounded retry loop -- the whole transport."""
+def _send_one(url: str, key: str, model: str, prompt: str, system: str,
+              temperature: float, max_tokens: int,
+              *, retries: int) -> str:
+    """
+    One endpoint's full retry contract. Raises AIError when THIS endpoint
+    is out of attempts; the failover walk above decides what that means.
+    """
     headers = {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
@@ -515,7 +541,7 @@ def _send(
         # The original code fell back to reasoning_content but compared the
         # result against None, so an empty string counted as success. The
         # field name also varies by gateway -- some send "reasoning_content",
-        # some "reasoning" -- so both are tried before giving up.
+        # some send "reasoning" -- so both are tried before giving up.
         if not (content or "").strip():
             content = (message.get("reasoning_content")
                        or message.get("reasoning") or "")
@@ -784,6 +810,7 @@ class BudgetExceeded(RuntimeError):
 
 # Per-stage caps for quick mode: (max_calls, max_seconds). Mirrors the
 # budget table in docs/fast-mode-spec.md §2. Standard mode carries no caps.
+# (STANDARD-CAPS-012 changed that for the proposal stages -- see below.)
 QUICK_STAGE_LIMITS: dict[str, tuple[int, float]] = {
     "intake":        (1,   60),
     "proposal":      (1,  180),
@@ -795,6 +822,25 @@ QUICK_STAGE_LIMITS: dict[str, tuple[int, float]] = {
     "edit":          (2,  120),
 }
 QUICK_TOTAL_SECONDS = 2000.0
+
+# Standard proposal stage caps (STANDARD-CAPS-012). The live test on the
+# owner's own providers caught the five-stage proposal running 15+ minutes
+# with no end: telemetry-only budgets meant one hanging endpoint stalled
+# `fill` for exactly as long as the provider felt like, and the HTTP
+# timeout was the only clock in the room. Each proposal stage now gets a
+# hard wall-clock cap and the run a total deadline, enforced through the
+# same reserve/send contract quick mode uses. Call caps stay open for the
+# multi-call stages (fill, repair) -- time was the resource that bled;
+# `brief` keeps its one-logical-call cap (schema retry included).
+# Stages outside the proposal (blueprint, build, ...) remain uncapped:
+# their meters appear only when a caller asks for them.
+STANDARD_STAGE_LIMITS: dict[str, tuple[int | None, float]] = {
+    "brief":  (1,    180),
+    "fill":   (None, 420),
+    "audit":  (None, 180),
+    "repair": (None, 420),
+}
+STANDARD_TOTAL_SECONDS = 1500.0
 
 
 class StageMeter:
@@ -1059,8 +1105,17 @@ class Budget:
 
     @classmethod
     def standard(cls) -> "Budget":
-        """No caps -- telemetry only. The current pipeline, observed."""
-        return cls("standard", {}, None)
+        """Hard caps for the standard proposal's stages + a run deadline.
+
+        Telemetry-only was the old contract; the field showed a standard
+        proposal can outlive the owner's patience when an endpoint hangs,
+        so the proposal stages now spend against the same executive locks
+        quick mode uses. Stages outside the proposal (blueprint, build,
+        ...) stay uncapped: their meters are created on demand and find
+        no limit here.
+        """
+        return cls("standard", dict(STANDARD_STAGE_LIMITS),
+                   STANDARD_TOTAL_SECONDS)
 
     # ── meters ───────────────────────────────────────────────────────
     def meter(self, stage: str) -> StageMeter:

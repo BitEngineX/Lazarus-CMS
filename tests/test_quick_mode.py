@@ -106,14 +106,19 @@ def test_quick_budget_stage_table_matches_spec():
     assert limits["assemble"] == (0, 60)
 
 
-def test_standard_budget_has_no_caps():
+def test_standard_budget_caps_the_proposal_stages():
+    """STANDARD-CAPS-012: the standard proposal's stages spend against hard
+    wall-clock caps now; stages OUTSIDE the proposal stay telemetry-only."""
     budget = Budget.standard()
-    meter = budget.meter("anything")
+    for stage in ("brief", "fill", "audit", "repair"):
+        _calls, seconds = budget.stage_limits[stage]
+        assert seconds and seconds > 0
+    # a stage outside the proposal is still uncapped ...
+    meter = budget.meter("build")
     for _ in range(1000):
         meter.charge()
     assert meter.snapshot()["calls"] == 1000
-    assert budget.total_over() is False
-    assert budget.seconds_left() is None
+    assert budget.seconds_left() is not None  # ... but the run total binds
 
 
 def test_meter_is_thread_safe():

@@ -321,3 +321,20 @@
 4. **لایهٔ ارسال آگاه به بودجه:** thread-local تازه `_call_reservation_local` با `set_call_reservation()`/`clear_call_reservation()` (هم‌الگوی `_retry_listener_local`). `ask_ai()` پیش از هر `Session.post`، اگر رزروی روی thread باشد: `note_send()` را صدا می‌زند (رد شدن یعنی `BudgetExceeded` پیش از باز شدن سوکت — **صفر HTTP پس از اتمام cap**) و timeout درخواست را به `min(TIMEOUT, seconds_left)` محدود می‌کند. بدون رزرو، رفتار دقیقاً مثل قبل است — CLI و تست‌ها هزینه‌ای نمی‌دهند.
 
 **جایگاه در قرارداد مشترک:** مسیر quick از این لایه استفاده می‌کند (`proposal_engine.quick()` و `intake.quick_summary()` به‌جای `charge()` رزرو می‌سازند و در `try/finally` پاک می‌کنند) و مسیر execution (`modules/budget.py:StageBudget.wrap_ask`) نیز رزرو را روی thread می‌گذارد. سمت blueprint (`blueprint_store.Budget`) قرارداد take/refund خودش را دارد و در همین کارت دست نخورده — نقطهٔ اتصال بعدی تیم داخلی B. سمت لغو (poll پیش از charge/persist) در PB-01/PB-10 بسته می‌شود؛ قرارداد stop مشترک با RUN روی همین لایه سوار می‌شود.
+
+## پیوست SELF-HEAL (۲۰۲۶-۱۰-۱۸ · PR #73 · merge d1db6d3cf)
+
+> این پیوست توسط رگرسیون SELF-HEAL-011 به مستند بالا اضافه شد؛ شماره خطوط بر اساس commit پس از merge است و ممکن است با جدول اصلی جابه‌جا باشد.
+
+| تغییر | جایگاه | قرارداد |
+|---|---|---|
+| زنجیرهٔ failover | `_fallbacks` (ماژول-سطح)، `_candidate()`، `set_fallbacks()`، `fallbacks()` | `use_config` اکنون `data["models"]` را هم می‌خواند: نرمال‌سازی URL (افزودن `/chat/completions`)، حذف ورودی‌های بی‌url/بی‌کلید، حذف تکراری‌ها و خودِ primary. `set_fallbacks` قرارداد عمومی همان پردازش برای فراخوان‌های دیگر است. |
+| پیمایش کاندیدها | `ask_ai()` بازنویسی‌شده + `_send_one()` | قرارداد retry قدیمی عیناً به `_send_one` منتقل شد (reservation/timeout/backoff/429/رشد max_tokens). `ask_ai`: primary با بودجهٔ کامل، هر fallback با `min(2, retries)`؛ `_notify_retry("fallback", ...)` پیش از هر دست؛ fallbackِ پاسخگو با `configure()` به primary ارتقا می‌یابد (sticky برای بقیهٔ run). |
+| پیام خطا | انتهای `ask_ai` | تک-اندپوینت: شیء exception اصلی عیناً (پیام تاریخی حفظ). چند-اندپوینت: `all N configured endpoints failed | url (model): ... || ...` — همهٔ کاندیدها نام‌برده. |
+| تست‌ها | `tests/test_self_heal_provider_failover.py` | تقطیر زنجیره از models واقعی کاربر، handover، ارتقای sticky، نام‌بردن همهٔ اندپوینت‌ها در خطا، نُت listener. |
+
+## به‌روزرسانی STATE — STANDARD-CAPS-012: Budget.standard کپ‌دار شد (2026-10-18)
+
+> نویسنده: عامل A · PR: #74 (feat/standard-proposal-caps)
+
+`Budget.standard()` دیگر telemetry-only نیست: `STANDARD_STAGE_LIMITS` (brief: یک کال منطقی/۱۸۰s؛ fill: بی‌سقف کال/۴۲۰s؛ audit: ۱۸۰s؛ repair: ۴۲۰s) و `STANDARD_TOTAL_SECONDS = 1500` — همان قرارداد reserve/charge/note_send حالت quick، این‌بار برای مراحل پروپوزال استاندارد. سقف کال عمداً فقط برای brief بسته است (زخمان واقعی زمانی بودند نه شمارشی) و مراحل بیرون پروپوزال (blueprint/build/...) بی‌سقف می‌مانند: مترشان فقط وقتی ساخته می‌شود که caller بخواهد و در `stage_limits` چیزی نمی‌یابد. ترکیب با failover خودترمیم (ردیف ۵۳): endpoint زنده جایگزین در همان بودجهٔ سقف‌دار می‌ماند و اگر همه مُرده باشند، سند دگریـدشدهٔ کامل تحویل می‌شود نه تعلیق بی‌پایان.
