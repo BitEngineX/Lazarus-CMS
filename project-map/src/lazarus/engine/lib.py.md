@@ -338,3 +338,7 @@
 > نویسنده: عامل A · PR: #74 (feat/standard-proposal-caps)
 
 `Budget.standard()` دیگر telemetry-only نیست: `STANDARD_STAGE_LIMITS` (brief: یک کال منطقی/۱۸۰s؛ fill: بی‌سقف کال/۴۲۰s؛ audit: ۱۸۰s؛ repair: ۴۲۰s) و `STANDARD_TOTAL_SECONDS = 1500` — همان قرارداد reserve/charge/note_send حالت quick، این‌بار برای مراحل پروپوزال استاندارد. سقف کال عمداً فقط برای brief بسته است (زخمان واقعی زمانی بودند نه شمارشی) و مراحل بیرون پروپوزال (blueprint/build/...) بی‌سقف می‌مانند: مترشان فقط وقتی ساخته می‌شود که caller بخواهد و در `stage_limits` چیزی نمی‌یابد. ترکیب با failover خودترمیم (ردیف ۵۳): endpoint زنده جایگزین در همان بودجهٔ سقف‌دار می‌ماند و اگر همه مُرده باشند، سند دگریـدشدهٔ کامل تحویل می‌شود نه تعلیق بی‌پایان.
+
+## شمارندهٔ fallbacks + clear — تکمیل اتحاد SELF-HEAL (PR #75، ۲۰۲۶-۱۰-۱۸)
+
+`STATS["fallbacks"]` افزوده شد و هر دست‌دادنِ زنجیره (`index+1 < len(chain)`) علاوه بر `_notify_retry("fallback", ...)` با `_bump("fallbacks")` شمرده می‌شود — صفحهٔ تنظیمات حالا می‌تواند چند بارِ سوییچ واقعی را نشان دهد. `clear_fallbacks()` برای تغییر هویت caller و تست‌ها. نکتهٔ تست: ارتقای sticky پیاده‌سازی #73 در `_settings` سرریز بین‌تستی دارد — فیکسچر `clean_fallbacks` هر دو (زنجیره و primary) را ریست می‌کند.

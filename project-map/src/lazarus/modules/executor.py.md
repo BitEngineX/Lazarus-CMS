@@ -411,3 +411,7 @@
 | wrap حلقه | `run()` → `_run_loop()` | حلقهٔ دستورالعمل‌ها به `_run_loop` منتقل شد؛ `run` آن را در try/except `lib.AIError` می‌پیچد؛ در سقط: `_rollback_aborted_run(prestate)` → `_save()` → re-raise. |
 | rollback | `_rollback_aborted_run()` | فقط فایل‌های دستورالعمل‌های non-DONE که «این اجرا» تغییرشان داده (current != prestate): حذف اگر پیش از اجرا نبوده، overwrite/create اگر بوده؛ `status` پاک می‌شود تا build بعدی دوباره اجرا کند. کار DONE دست‌نخورده می‌ماند (ارزانیِ resume پس از بهبود پرووایدر). خطای Editor در rollback: status حفظ + note «rollback failed» — درخت مشکوک صادقانه علامت می‌خورد. |
 | تست‌ها | `tests/test_self_heal_rollback.py` | سقط بدون رهاکردن خرابه؛ resume فایلِ pre-existing را byte-identical برمی‌گرداند؛ build سالم هیچ چیزی را برنمی‌گرداند (flawed عادی سر جایش). |
+
+## savepoint هر-دستورالعمل برای مسیر EditorError — اتحاد SELF-HEAL (PR #75، ۲۰۲۶-۱۰-۱۸)
+
+ادغام دو مکانیزم مکمل: سمت AIError همان rollbackِ prestate سطح run (PR #73)؛ سمت EditorError هر دستورالعمل بین `mark = editor.mark()` و `_revert(mark)` براکتی شد — نوشته‌های نیمه‌تمامِ تلاشی که با EditorError می‌میرد به‌عنوان یک واحد برمی‌گردد («rolled back …» در لاگ) در حالی که حلقه به دستورالعمل بعدی می‌رود. `_revert` best-effort است: شکست rollback خودش (بکاپ پیراسته‌شده) لاگ و note می‌شود، هرگز خطای اصلی را نمی‌پوشاند و نیمه‌برنمی‌گرداند (revert_to همواره واحدِ دستورالعمل است). تست: `tests/test_executor_rollback.py` (۳ پروب).

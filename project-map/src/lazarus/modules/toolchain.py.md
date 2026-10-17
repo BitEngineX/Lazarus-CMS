@@ -183,3 +183,7 @@ docstring (خط ۱–۳۲) فلسفه را صریح می‌گوید: خروجی 
 ## بسته‌شدن MRT-04 (PR #55)
 
 `run_command` از `subprocess.run` به `Popen` با `start_new_session=True` (POSIX setsid) رفت — PID فرزند همان PGID است؛ در timeout کل گروه سیگنال می‌گیرد: SIGTERM، پنجرهٔ فیض `_KILL_GRACE_SECONDS = 5`، سپس SIGKILL (`_kill_group`؛ fallback تک‌پردازه‌ای non-POSIX مستند). کلاس باگ: نوه‌های npm lifecycle/pip hook/pytest-server بعد از timeout یتیم می‌ماندند و build dir/venv/پورت را نگه می‌داشتند. رگرسیون `tests/test_mrt04_process_tree.py` PID نوه را رصد می‌کند (شامل فرزندِ سیگTERM-گریز).
+
+## تور ایمنی فرانت‌اند + گام تشخیص — SELF-HEAL-FE-013 (PR #75، ۲۰۲۶-۱۰-۱۸)
+
+`has_real_frontend(src)`: سه حالت dist — نبود index («سایت صفحهٔ اول ندارد»)، تک‌سند بدون bundle («تنها صفحه یک سند است») و واقعی (`assets/*.js` یا ≥۲ صفحه). `ensure_frontend_pages(project)`: اگر dist واقعی نبود، `quickbuild.render_fallback_site` را رندر و با Editor.overwrite می‌نویسد (صفر کال مدل)؛ bundle ساخته‌شده واقعی byte-identical می‌ماند؛ استثنای رندر = Step failed = توقف پیش از publish. سیم‌کشی در `build()` استاندارد: گام `frontend` بعد از گیت تست‌ها (داخل imported.ok) و گام `diagnosis` (diagnose با backend=False) پیش از publish — هر دو در `steps` هستند پس شکستشان publish/serve را می‌بندد. مسیر quick دست‌نخورده ماند (خودش صفحات را اول رندر می‌کند).
