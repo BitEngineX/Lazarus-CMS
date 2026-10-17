@@ -580,12 +580,22 @@ class Executor:
             self._step(f"{instruction['addr']:>3} {instruction['op']} "
                        f"{instruction['label']}")
             halted = ""
+            # SELF-HEAL: bracket the attempt with an editor savepoint. One
+            # instruction is not one file -- a split EMIT writes a file and
+            # extends it, REGISTER_ROUTE edits a factory -- so when the
+            # attempt dies, whatever it managed to write is rolled back as a
+            # unit. The tree on disk then always matches program.json: a
+            # failed instruction leaves no file behind for consumers to
+            # import, which is exactly how the owner's bundle ended up with
+            # an unbootable backend and empty controllers.
+            mark = self.editor.mark()
             try:
                 halted = self._execute(instruction)
             except EditorError as exc:
                 instruction["status"] = FAILED
                 instruction["note"] = str(exc)
                 self._log(f"  ! {exc}")
+                self._revert(mark)
             except lib.AIError:
                 # Transport is already retried inside `ask_ai` -- and since
                 # SELF-HEAL failover, across every configured endpoint.
@@ -640,6 +650,22 @@ class Executor:
                 instruction["note"] = f"rollback failed: {exc}"
                 self._log(f"  ! rollback of {path} failed: {exc}")
         return restored
+
+    def _revert(self, mark: int) -> None:
+        """Undo the partial writes of a dying attempt (SELF-HEAL).
+
+        Best effort by design: the failure that got us here must reach the
+        caller, and a rollback that cannot complete (a pruned backup) is
+        logged, never allowed to mask the original error or to half-undo.
+        `revert_to` is instruction-granular, so a rollback never touches
+        what earlier, finished instructions wrote."""
+        try:
+            undone = self.editor.revert_to(mark)
+        except EditorError as exc:
+            self._log(f"  ! rollback itself failed: {exc}")
+            return
+        if undone:
+            self._log("  ↩ rolled back " + ", ".join(undone))
 
     def _execute(self, instruction: dict) -> str:
         """Run one instruction. Returns a halt reason, or "" to continue."""

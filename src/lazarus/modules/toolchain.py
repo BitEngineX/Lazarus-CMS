@@ -86,6 +86,76 @@ QUICK_AGENT_MAX_CALLS = 4
 QUICK_AGENT_MAX_SECONDS = 240.0
 
 
+# ══════════════════════════════════════════════════════════════════════
+#  The frontend safety net (SELF-HEAL)
+# ══════════════════════════════════════════════════════════════════════
+
+
+def has_real_frontend(src) -> tuple[bool, str]:
+    """
+    Whether the tree's `frontend/dist` holds a real site, and if not, why.
+
+    Three states are told apart. No `index.html` at all -- nothing shipped.
+    One orphan document and no built bundle -- the model's demo/API probe
+    page, or a build that never happened: exactly what the owner's bundle
+    contained. Real: a built bundle (`assets/*.js`, the Vite output) or at
+    least a second page beside the index.
+    """
+    dist = Path(src) / "frontend" / "dist"
+    index = dist / "index.html"
+    if not index.is_file():
+        return False, "frontend/dist/index.html does not exist -- the site " \
+                      "has no front page"
+    extra = [p.name for p in sorted(dist.glob("*.html"))
+             if p.name != "index.html"]
+    assets = dist / "assets"
+    bundle = assets.is_dir() and any(assets.glob("*.js"))
+    if bundle or extra:
+        return True, ("a built bundle and index.html" if bundle else
+                      f"index.html + {len(extra)} more page(s)")
+    return False, "the only page is a single document -- no real UI beyond it"
+
+
+def ensure_frontend_pages(project, *, job=None) -> Step:
+    """
+    The standard build's last line of defence for the frontend.
+
+    The model was asked for real pages; when none arrived -- a dead provider
+    ate the EMIT_PAGE instructions, or the build ran at a depth that emits
+    none -- the rule-based template pack stands in: home, one page per
+    blueprint screen, plus the login/admin floor. Zero model calls, so this
+    step essentially cannot fail; when it somehow does, the failed step
+    stops the publish rather than shipping a site with no UI.
+
+    A real bundle or real pages are never touched -- a built React app
+    survives this step byte for byte.
+    """
+    from . import quickbuild  # local: quickbuild reads the projects module
+    from ..engine.editor import Editor  # local: the storage layer
+
+    src = Path(project.src)
+    ok, why = has_real_frontend(src)
+    if ok:
+        return Step("frontend", True, f"already present: {why}")
+
+    if job is not None:
+        job.step("rendering the fallback frontend pages")
+    try:
+        pages = quickbuild.render_fallback_site(project)
+    except Exception as exc:  # noqa: BLE001 -- a failed fill must fail the step, not the build
+        return Step("frontend", False, f"the template pack failed: {exc}")
+    if not pages:
+        return Step("frontend", False,
+                    f"the template pack produced no pages ({why})")
+
+    editor = Editor(str(src))
+    for relative, text in sorted(pages.items()):
+        editor.overwrite(relative, text)
+    return Step("frontend", True,
+                f"{len(pages)} page(s) rendered from the template pack "
+                f"(the build emitted no real UI: {why})")
+
+
 class Step:
     """One command's outcome, kept so the caller can report rather than guess."""
 
@@ -880,6 +950,12 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True,
             else:
                 record(converge("tests", _tests))
 
+            # SELF-HEAL: whatever happened to the model's page instructions,
+            # the site ships a real page. Empty dist or an API-doc-only one
+            # gets filled from the template pack; a built bundle passes
+            # untouched. A failed fill blocks the publish below.
+            record(ensure_frontend_pages(project, job=job))
+
         if imported.ok and all(s.ok for s in steps):
             # The audits already found these and filed them; acting on them is
             # what makes those eight calls worth anything. Only once the tree
@@ -902,6 +978,20 @@ def build(project, output_dir, *, job=None, ask=None, repair: bool = True,
                             again = outcome.get("step") or check()
                         record(again)
                     repairs = {**(repairs or {}), "todo": outcome}
+
+            if all(s.ok for s in steps):
+                # SELF-DIAGNOSIS: the build's last look at its own output,
+                # recorded on its face. Backend imports are already gated
+                # above, so the doctor runs with the expensive check off;
+                # anything it finds is filed into program["todo"], where
+                # the repair pass reads it on the next run.
+                from . import diagnose  # local: diagnose reads toolchain
+                _diag = diagnose.diagnose(project, job=job, backend=False)
+                _why = str(_diag.get("frontend", {}).get("detail") or "")
+                _found = len(_diag.get("findings") or [])
+                record(Step("diagnosis", bool(_diag.get("ok")),
+                            f"{_why or 'clean'}"
+                            + (f"; {_found} finding(s) filed" if _found else "")))
 
             if all(s.ok for s in steps):
                 if record(publish(src, output_dir, job=job)):

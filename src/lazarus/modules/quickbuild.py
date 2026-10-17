@@ -153,16 +153,32 @@ def pick_template(screen: dict) -> str:
 #  Context: everything the templates render, read from the project
 # ══════════════════════════════════════════════════════════════════════
 
+def _engine_file(project, attribute: str) -> dict:
+    """
+    One engine file of the project, or {} when it is not there.
+
+    Tolerant on purpose: the fallback emitter must render for any project
+    the build can hand it, including minimal ones (a tree with no engine
+    files at all still gets its floor pages) -- a missing file renders an
+    empty section, a missing attribute renders nothing.
+    """
+    path = getattr(project, attribute, None)
+    if path is None:
+        return {}
+    return projects.read_json(path, default={}) or {}
+
+
 def _context(project) -> dict:
-    program = projects.read_json(project.program_path, default={}) or {}
-    blueprint = projects.read_json(project.blueprint_path, default={}) or {}
-    proposal = projects.read_json(project.proposal_path, default={}) or {}
+    program = _engine_file(project, "program_path")
+    blueprint = _engine_file(project, "blueprint_path")
+    proposal = _engine_file(project, "proposal_path")
     brief = proposal.get("project_brief") or {}
     source = program.get("source") or {}
     context = blueprint.get("design_context") or {}
 
     name = (context.get("project_name") or source.get("project_name")
-            or brief.get("project_name") or project.name or "Lazarus site")
+            or brief.get("project_name") or getattr(project, "name", "")
+            or "Lazarus site")
     language = str(brief.get("content_language")
                    or context.get("content_language") or "en")
     return {
@@ -737,3 +753,45 @@ def render_page(project, slug: str) -> str:
         if entry["slug"] == slug:
             return _page(ctx, plan, entry)
     raise KeyError(f"no page {slug!r} in this site's plan")
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  The standard build's safety net
+# ══════════════════════════════════════════════════════════════════════
+
+# The floor every site stands on, rendered even when the blueprint never
+# asked for them: a site without a way in (login) and a way to run it
+# (admin) is a brochure, not a product. Skipped when the blueprint already
+# produced its own, so a curated slug is never shadowed.
+FLOOR_PAGES: tuple[tuple[str, dict, str], ...] = (
+    ("login", {"name": "Login", "route": "/login",
+               "purpose": "sign in"}, "auth"),
+    ("admin", {"name": "Admin", "route": "/admin",
+               "purpose": "admin dashboard"}, "dashboard"),
+)
+
+
+def render_fallback_site(project) -> dict[str, str]:
+    """
+    The standard build's fallback frontend, as `{relative_path: html}`.
+
+    The model was asked for real pages; when none arrived -- the owner's
+    bundle shipped a `frontend/` that was only the API probe document --
+    the template pack stands in: a home page, one page per blueprint
+    screen, and the login/admin floor. Same rendering path the quick build
+    uses, zero model calls, so it essentially cannot fail.
+
+    An existing slug is never duplicated: a blueprint that planned its own
+    login keeps it.
+    """
+    ctx = _context(project)
+    plan = page_plan(project)
+    have = {entry["slug"] for entry in plan}
+    for slug, screen, template in FLOOR_PAGES:
+        if slug not in have:
+            plan.append({"slug": slug, "screen": screen,
+                         "template": template, "title": screen["name"]})
+    out: dict[str, str] = {}
+    for entry in plan:
+        out[f"{DIST_DIR}/{entry['slug']}.html"] = _page(ctx, plan, entry)
+    return out

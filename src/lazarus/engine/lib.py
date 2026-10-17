@@ -207,6 +207,12 @@ def set_fallbacks(entries) -> None:
         _fallbacks = chain
 
 
+def clear_fallbacks() -> None:
+    """Empty the chain -- callers that change identity use this."""
+    global _fallbacks
+    _fallbacks = []
+
+
 def fallbacks() -> tuple[dict, ...]:
     """The current failover chain, read-only copy, primary excluded."""
     with _settings_lock:
@@ -247,7 +253,7 @@ TIMEOUT = int(os.environ.get("LAZARUS_TIMEOUT", "180"))
 MAX_OUTPUT_TOKENS = int(os.environ.get("LAZARUS_MAX_OUTPUT_TOKENS", "16000"))
 
 # Populated by the callers so a run can report how much it cost.
-STATS = {"calls": 0, "retries": 0, "failures": 0}
+STATS = {"calls": 0, "retries": 0, "failures": 0, "fallbacks": 0}
 _stats_lock = threading.Lock()
 
 _thread_local = threading.local()
@@ -391,6 +397,7 @@ def ask_ai(
             errors.append(f"{cand['url']} ({cand['model'] or 'default'}): "
                           f"{exc}")
             if index + 1 < len(chain):
+                _bump("fallbacks")
                 _notify_retry("fallback", index + 2, len(chain), 0)
             continue
         if index > 0:

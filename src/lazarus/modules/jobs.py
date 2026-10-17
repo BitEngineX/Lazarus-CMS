@@ -215,8 +215,10 @@ class Registry:
 
         def on_retry(kind: str, try_no: int, total: int, wait: float) -> None:
             label = kinds.get(kind, kind)
-            job.retry_note(f"⏳ {label} — تلاش {try_no} از {total}"
-                           f" · صبر {max(1, round(wait))} ثانیه")
+            line = f"⏳ {label} — تلاش {try_no} از {total}"
+            if wait > 0:
+                line += f" · صبر {max(1, round(wait))} ثانیه"
+            job.retry_note(line)
         return on_retry
 
     # ===== queries =====
