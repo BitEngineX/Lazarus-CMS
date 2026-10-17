@@ -280,13 +280,19 @@ class _DeafAuditor(StubModel):
                                 max_tokens=max_tokens, **_)
 
 
-def test_an_unreadable_audit_counts_toward_the_attempt_cap(
+def test_an_unreadable_audit_is_bounded_per_build_and_heals_across_builds(
         project, blueprint, program):
     """
     VERIFY was the one command whose failure path forgot `attempts`: the cap
     at the top of the run loop never engaged, so every resume re-asked the
     same audit and burned a fresh call on a reply that had already proven
     unreadable -- forever.
+
+    RUN-REARM-009 changed what the cap MEANS. It bounds one build -- a build
+    pays at most one attempt per stuck instruction -- but it is no longer a
+    life sentence across builds: every new build re-arms the stuck
+    instructions once, so a provider that recovered heals the project
+    without a human editing program.json.
     """
     verifies = [i for i in program["instructions"] if i["op"] == "VERIFY"]
     assert verifies, "the reference program has no audit to test"
@@ -303,13 +309,16 @@ def test_an_unreadable_audit_counts_toward_the_attempt_cap(
     ex2.run()
     assert all(v["attempts"] == executor.MAX_ATTEMPTS for v in verifies)
 
-    # The resume after that must not spend anything on them again.
+    # A build past the cap used to skip them forever. Now the build is the
+    # retry: it re-arms the audits and pays exactly one attempt each -- no
+    # more, or a build that cannot produce would bleed quota forever.
     third = _DeafAuditor(program)
     ex3 = executor.Executor(project, ask=third, blueprint=blueprint,
                             program=program)
     report = ex3.run()
-    assert third.audits == 0, (
-        "a verify past MAX_ATTEMPTS was attempted yet again")
+    assert third.audits == len(verifies), (
+        "a build past the cap must re-arm each stuck audit exactly once")
+    assert all(v["attempts"] == 1 for v in verifies)
     assert report["complete"] is True
 
 

@@ -469,6 +469,31 @@ class Executor:
 
     # ===== the loop =====
 
+    def _rearm_stuck_instructions(self) -> int:
+        """
+        Give every stuck instruction a fresh attempt budget for this build.
+
+        MAX_ATTEMPTS bounds what ONE build spends on a file that will not
+        produce. It used to be a life sentence: a provider that flapped
+        mid-build -- a 503 inside an EMIT, a gate failure on a half-written
+        reply -- left `failed` on the instruction forever, every later build
+        skipped it, and the project shipped with the hole. The only way out
+        was hand-editing program.json, which is the opposite of an agent
+        that repairs itself.
+
+        The build is the retry: each new run re-arms the stuck instructions
+        (FAILED and FLAWED alike) once, so a recovered provider heals the
+        project without a human. Within this build nothing changes -- the
+        cap still applies, a stuck file costs at most one attempt here.
+        """
+        count = 0
+        for instruction in self.program.get("instructions") or []:
+            if (instruction.get("status") in (FAILED, FLAWED)
+                    and (instruction.get("attempts") or 0) >= MAX_ATTEMPTS):
+                instruction["attempts"] = 0
+                count += 1
+        return count
+
     def run(self) -> dict:
         """
         Execute every unfinished instruction and report what happened.
@@ -485,6 +510,13 @@ class Executor:
         # `_reload_artifacts` only reads statuses off the same list, so one
         # fetch serves both the emptiness gate and the loop below.
         self._reload_artifacts()
+        # RUN-REARM-009: a new build is a new chance. Stuck instructions get
+        # their budget back before the loop can skip them.
+        rearmed = self._rearm_stuck_instructions()
+        if rearmed:
+            self._log(f"  ~ {rearmed} stuck instruction(s) re-armed for "
+                      f"this build (one fresh attempt each)")
+            self._save()
         # CMP-UI-001: the frozen primitives package is engine-authored
         # bootstrap output. It exists BEFORE the first model call, so the
         # first page that imports Button finds the real file on disk.
