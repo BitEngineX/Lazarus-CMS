@@ -33,7 +33,7 @@ def _debug_allowed(host: str, debug: bool) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
-def main():
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lazarus", description="AI-Powered CMS",
         epilog="Trust model: this app serves a SINGLE trusted administrator. "
@@ -50,7 +50,43 @@ def main():
                              "supported contract is loopback + TLS proxy.")
     parser.add_argument("--version", action="version",
                         version=f"lazarus-cms {__version__}")
+    # CLI-WIPE: subcommands are optional -- no subcommand means the
+    # historical serve behavior, so every existing invocation keeps
+    # working verbatim.
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND")
+    wipe_p = sub.add_parser(
+        "wipe", aliases=("purge", "factory-reset"),
+        help="erase every trace of this install (factory reset)",
+        description="Remove ~/.lazarus (config, API keys, session secret, "
+                    "memory, output, projects, build state) so a reinstall "
+                    "starts virgin. Old browser cookies die with the "
+                    "session secret that signed them.")
+    wipe_p.add_argument("--yes", "-y", action="store_true",
+                        help="skip the interactive confirmation")
+    wipe_p.add_argument("--dry-run", action="store_true",
+                        help="list what would be deleted and stop")
+    wipe_p.add_argument(
+        "--deep", nargs="*", default=None, metavar="ROOT",
+        help="also sweep in-project artifacts (.lazarus/, "
+             ".lazarus-publish.json, .lazarus-serve.*) under these roots "
+             "-- sites that were moved out of ~/.lazarus/output")
+    wipe_p.add_argument(
+        "--uninstall", action="store_true",
+        help="after wiping, also run: pip uninstall lazarus-cms")
+    return parser
+
+
+def main():
+    parser = _build_parser()
     args = parser.parse_args()
+
+    if args.command in ("wipe", "purge", "factory-reset"):
+        # Wipe never imports Flask or the web layer: it must work even
+        # when the rest of the package is half-uninstalled or broken.
+        from .core.wipe import run as run_wipe
+        raise SystemExit(run_wipe(
+            dry_run=args.dry_run, assume_yes=args.yes,
+            deep_roots=args.deep, uninstall=args.uninstall))
 
     if not _bind_gate(args.host, args.expose_insecure):
         print()
