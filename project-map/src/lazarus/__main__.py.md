@@ -109,3 +109,11 @@
 **چه کسی این را می‌خواند/صدا می‌زند:** entry pointِ `lazarus` در pyproject.toml خط ۲۳؛ کاربر با `lazarus` یا `python -m lazarus`. هیچ تست پایتونی مستقیماً `main()` را صدا نمی‌زند (Grep در tests/: فقط ارجاع سندی).
 
 **این چه چیزی را می‌خواند/صدا می‌زند:** `src/lazarus/__init__.py` (`__version__`)؛ `src/lazarus/core/config.py` (`Config`، `data['is_first_run']`، `data['username']`، `generated_password`، `save()`)؛ `src/lazarus/web/app.py` (`create_app`، `start_output_app` — و رشتهٔ `OUTPUT_URL` که templateهای `base.html`/`chat.html` از `config["OUTPUT_URL"]` می‌خوانند). متغیر محیطی `LAZARUS_DEBUG`.
+
+## ۹) به‌روزرسانی — CLI-WIPE: زیرفرمان‌های اختیاری (PR #76، نسخه 5.17.0)
+
+- ساخت parser از بدنهٔ `main()` جدا شد به `_build_parser() -> argparse.ArgumentParser` (خطوط ۳۶–۷۶)؛ پارس همچنان در `main()` (خط ۸۱) انجام می‌شود.
+- `add_subparsers(dest="command")` **اختیاری** است: بدون زیرفرمان، `args.command is None` و رفتار تاریخی serve بدون تغییر اجرا می‌شود — هر فراخوانی قدیمی عیناً کار می‌کند.
+- زیرفرمان `wipe` (نام‌های مستعار `purge`، `factory-reset`) با فلگ‌های `--yes/-y`، `--dry-run`، `--deep ROOTS...`، `--uninstall` تعریف شده (خطوط ۵۷–۷۵).
+- dispatch پیش از هر import سنگین (خطوط ۸۳–۸۹): `from .core.wipe import run` — تعمدی، هیچ Flask/web لود نمی‌شود تا پاک‌سازی حتی با بستهٔ نیمه‌حذف/خراب کار کند؛ خروجی `run_wipe` با `SystemExit` برمی‌گردد.
+- فایل از ۱۲۷ به ۱۶۸ خط رسید. پوشش: `tests/test_wipe.py` (پارس + dispatch واقعی) و سند `project-map/src/lazarus/core/wipe.py.md`.
