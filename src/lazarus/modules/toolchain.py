@@ -558,18 +558,68 @@ def _build_quick(project, output_dir, *, job=None, ask=None,
         return _quick_result(budget, steps, repairs, False,
                              ["stopped before anything ran"])
 
-    # 1. The SSR frontend, into frontend/dist -- where publish already looks.
+    # 1. The frontend, into frontend/dist -- where publish already looks.
+    #    First ask the model for a real, per-prompt page set in ONE bounded
+    #    call (the build budget wraps it); the rule-based template pack is
+    #    the fallback when that call is refused, fails or returns junk.
     pages: dict[str, str] = {}
-    try:
-        _step(job, "rendering the SSR frontend from the template pack")
-        pages = quickbuild.render_site(project)
-        editor = Editor(str(src))
-        for relative, text in sorted(pages.items()):
-            editor.overwrite(relative, text)
-        record(Step("ssr", True, f"{len(pages)} page(s) rendered"))
-    except Exception as exc:  # noqa: BLE001 -- rendering degrades, never fails
-        budget.degrade(f"SSR render failed: {exc}")
-        record(Step("ssr", False, str(exc)))
+    editor = Editor(str(src))
+    authored: dict[str, str] = {}
+    if ask is not None and not budget.expired and fixer is not None:
+        try:
+            from . import author as author_mod  # local: author reads quickbuild
+            _step(job, "writing the site pages (one model call)")
+            authored, meta = author_mod.generate_site(
+                project, budget.wrap_ask(ask))
+            if not authored:
+                # A refused or unusable reply is not a build degradation: the
+                # template pack is the supported baseline and renders next.
+                _log(job, "  model pages not used: "
+                          + str(meta.get("reason") or "empty reply"))
+        except Exception as exc:  # noqa: BLE001 -- authoring degrades, never fails
+            authored = {}
+            _log(job, f"  model pages not used: {exc}")
+    if authored:
+        try:
+            for relative, text in sorted(authored.items()):
+                editor.overwrite(relative, text)
+            pages = authored
+            record(Step("ssr", True,
+                        f"{len(pages)} page(s) written by the model"))
+        except Exception as exc:  # noqa: BLE001 -- fall through to templates
+            _log(job, f"  writing the model pages failed: {exc}")
+            pages = {}
+    if not pages:
+        try:
+            _step(job, "rendering the SSR frontend from the template pack")
+            pages = quickbuild.render_site(project)
+            for relative, text in sorted(pages.items()):
+                editor.overwrite(relative, text)
+            record(Step("ssr", True, f"{len(pages)} page(s) rendered"))
+        except Exception as exc:  # noqa: BLE001 -- rendering degrades, never fails
+            budget.degrade(f"SSR render failed: {exc}")
+            record(Step("ssr", False, str(exc)))
+
+    # 1b. Post-build diagnosis on the pages that actually shipped: the site's
+    #     own doctor files every hard finding into program["todo"], which the
+    #     repair pass below reads. Quick used to skip this entirely.
+    if pages:
+        try:
+            from . import diagnose as diagnose_mod  # local: diagnose reads toolchain
+            diag = diagnose_mod.diagnose(project, job=job, backend=False)
+            count = len(diag.get("findings") or [])
+            record(Step("diagnosis", bool(diag.get("ok")),
+                        "clean" if diag.get("ok") else f"{count} finding(s)"))
+            if not diag.get("ok"):
+                detail = ""
+                for side in ("frontend", "content"):
+                    part = diag.get(side) or {}
+                    if part and not part.get("ok", True):
+                        detail = str(part.get("detail") or "")
+                        break
+                budget.degrade("diagnosis: " + (detail or "findings filed"))
+        except Exception as exc:  # noqa: BLE001 -- a doctor crash never stops publish
+            _log(job, f"  diagnosis skipped: {exc}")
 
     # 2. The backend must import -- repaired under the two-round cap, and a
     #    failure that survives is recorded, not fatal.

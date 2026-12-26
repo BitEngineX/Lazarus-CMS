@@ -136,6 +136,8 @@ _MESSAGES = {
         "busy": "یک کار دیگر در حال اجراست ({label}). صبر کنید تا تمام شود.",
         "starting": "شروع کردم. این چند دقیقه طول می‌کشد.",
         "proposal_started": "دارم پروپوزال را می‌نویسم — این حدود یک دقیقه طول می‌کشد.",
+        "one_shot_started": ("دارم سایت را یک‌جا می‌سازم: طرح، بک‌اند، صفحه‌ها و "
+                             "اجرای سایت — بدون نیاز به تأیید بین مراحل."),
         "proposal_ready": ("پروپوزال آماده شد:\n\n{summary}\n\n"
                            "تأیید می‌کنید؟ اگر چیزی را می‌خواهید عوض کنم، "
                            "همین‌جا بنویسید."),
@@ -210,6 +212,8 @@ _MESSAGES = {
         "busy": "Something else is running ({label}). Wait for it to finish.",
         "starting": "Started. This takes a few minutes.",
         "proposal_started": "Writing the proposal — about a minute.",
+        "one_shot_started": ("Building the site in one go: design, backend, "
+                             "pages and a running preview — no gates in between."),
         "proposal_ready": ("The proposal is ready:\n\n{summary}\n\n"
                            "Approve it? If you want anything changed, say so "
                            "here."),
@@ -551,7 +555,95 @@ class Session:
         if forced:
             self.data["notes"].append(self._canned("forced"))
         self.save()
+        if self._one_shot_enabled():
+            return self._run_one_shot(self._text("one_shot_started"))
         return self._run_proposal(self._text("proposal_started"))
+
+    def _one_shot_enabled(self) -> bool:
+        """
+        True when a fresh quick brief should go straight to a live site.
+
+        The AI-Studio shape: one message, one job -- proposal, blueprint,
+        compile, build, serve -- with no "yes" gates in between. Gated on
+        the config flag so a caller (and the review-gate tests) that never
+        asked for it keeps the step-by-step flow.
+        """
+        data = getattr(self.config, "data", None) or {}
+        depth = data.get("build_depth") or "quick"
+        return depth == "quick" and bool(data.get("quick_one_shot"))
+
+    def _run_one_shot(self, opening: str) -> dict:
+        """
+        The whole quick build in one job, from the user's message to LIVE.
+
+        proposal (1 call) -> quick blueprint (1 call) -> compile -> executor ->
+        toolchain.build (pages, publish, serve, repair, runtime agent).
+        A failure at any step settles at PROPOSAL_REVIEW, where saying
+        "yes" continues from the artifacts already on disk -- nothing built
+        is thrown away.
+        """
+        blocked = self._ready()
+        if blocked:
+            return self._say(blocked, ERROR)
+        description = self.data.get("description") or ""
+        project = self.project
+        config = self.config
+        output_dir = self.config.output_dir
+
+        def work(job):
+            lib.use_config(self.config)
+            project.activate()
+            job.log("one-shot: proposal -> blueprint -> compile -> build -> live")
+            try:
+                proposal = proposal_engine.quick(
+                    description, path=str(project.proposal_path),
+                    language=self.language,
+                    should_stop=lambda: job.stopping)
+                if proposal.get("quick_stopped"):
+                    self._settle(IDLE)
+                    return self._say(self._text("stopped") + "\n"
+                                     + self._text("proposal_retry"))
+                name = (proposal.get("project_brief") or {}).get("project_name")
+                if name:
+                    project.set_name(name)
+                blueprint = blueprint_engine.quick_blueprint(
+                    proposal, path=str(project.blueprint_path),
+                    proposal_path=str(project.proposal_path),
+                    should_stop=lambda: job.stopping)
+                if job.stopping:
+                    self._settle(BLUEPRINT_REVIEW)
+                    return self._say(self._text("stopped") + "\n"
+                                     + self._text("resume"))
+                program = compiler_engine.compile_blueprint(
+                    blueprint, depth="quick",
+                    blueprint_path=str(project.blueprint_path))
+                compiler_engine.save_program(program, str(project.program_path))
+                report = executor.Executor(project, job=job).run()
+                if report["halted"]:
+                    raise RuntimeError(str(report["halted"]))
+                if report["pending"]:
+                    self._settle(PROGRAM_REVIEW)
+                    return self._say(self._text("stopped") + "\n"
+                                     + self._text("resume"))
+            except Exception as exc:  # noqa: BLE001 -- report, never strand the session
+                self._settle(PROPOSAL_REVIEW)
+                return self._say(
+                    self._text("failed", stage="one-shot", reason=exc)
+                    + "\n" + self._text("resume"), ERROR)
+            result = toolchain.build(project, output_dir, job=job,
+                                     ask=lib.ask_ai)
+            if not result.get("ok"):
+                self._settle(PROPOSAL_REVIEW)
+                return self._say(
+                    self._text("failed", stage=result.get("failed") or "build",
+                               reason=result.get("reason") or "")
+                    + "\n" + self._text("resume"), ERROR)
+            self._settle(LIVE, site_url=result.get("url") or "")
+            message = self._text("live_at", url=result["url"]) \
+                if result.get("url") else self._text("live")
+            return self._say(message, "done", files=_published(output_dir))
+
+        return self._launch("build", work, opening, label="one-shot build")
 
     def _run_proposal(self, opening: str, change: str = "") -> dict:
         description = self.data.get("description") or ""

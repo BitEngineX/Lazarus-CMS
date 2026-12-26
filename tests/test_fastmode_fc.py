@@ -184,10 +184,15 @@ def _patch_reply(path: str, new_text: str) -> str:
 #  quickbuild: the template pack
 # ══════════════════════════════════════════════════════════════════════
 
-def test_the_template_pack_has_exactly_ten_templates():
+def test_the_template_pack_covers_the_blueprint_catalog_plus_fallback():
+    from lazarus.engine.blueprint_stages import PAGE_TEMPLATES
     catalog = quickbuild.catalog()
-    assert len(catalog) == 10
-    assert len(quickbuild.TEMPLATES) == 10
+    blueprint_ids = {t["id"] for t in PAGE_TEMPLATES}
+    # Every template the quick blueprint can name has a renderer body, and
+    # the renderer adds no page archetype the blueprint does not know.
+    assert blueprint_ids <= set(quickbuild.TEMPLATES)
+    assert set(quickbuild.TEMPLATES) - blueprint_ids == {"fallback"}
+    assert len(catalog) == len(quickbuild.TEMPLATES) == 11
     assert {t["id"] for t in catalog} == set(quickbuild.TEMPLATES)
 
 
@@ -206,8 +211,13 @@ def test_pick_template_matches_screens_and_falls_back():
     assert quickbuild.pick_template(
         {"name": "Contact us", "purpose": "contact form"}) == "contact"
     assert quickbuild.pick_template(
-        {"name": "Pricing plans", "purpose": "توضیح تعرفه"}) == "pricing"
+        {"name": "Settings page", "purpose": "تنظیمات کاربر"}) == "settings"
     assert quickbuild.pick_template({"name": "Mystery page"}) == "fallback"
+    # The blueprint's own template id is honoured over keyword guessing.
+    assert quickbuild.screen_template(
+        {"name": "Post form", "purpose": "posts", "template": "form"}) == "form"
+    assert quickbuild.screen_template(
+        {"name": "Post form", "purpose": "posts"}) != "form"
 
 
 def test_render_site_produces_index_plus_one_page_per_screen(tmp_path):
@@ -219,11 +229,12 @@ def test_render_site_produces_index_plus_one_page_per_screen(tmp_path):
     index = pages["frontend/dist/index.html"]
     assert "رستوران نمونه" in index          # the site name, from the brief
     assert 'dir="rtl"' in index               # Persian content language
-    assert "/api/menu" in index               # the endpoint table, probed live
-    # QB-LIVE-010: one shared live script per page -- the honest API probe
-    # plus the collection renderer. No other fetch exists on the page.
+    assert 'id="api"' not in index          # no endpoint table on a user page
+    assert "built with Lazarus" not in index  # no debug footer
+    assert 'id="api"' not in pages["frontend/dist/menu.html"]
+    # One shared live script per page; it does the fetching itself.
     assert index.count("<script>") == 1
-    assert index.count("fetch(") == 2
+    assert index.count("fetch(") >= 1
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -337,8 +348,9 @@ def test_quick_repair_is_capped_at_two_rounds(tmp_path, no_servers):
 def test_quick_build_repairs_when_the_fix_lands(tmp_path, no_servers):
     """A repair that names a real fix imports, publishes, serves and smokes."""
     project = _quick_project(tmp_path, broken=True)
-    # First check fails (broken.py), then the rewrite lands a valid file.
-    stub = StubAsk([_patch_reply("backend/broken.py", "VALUE = 41\n")])
+    # First reply is for the page-authoring call (rejected: no files -> the
+    # template pack renders); then the repair rewrite lands a valid file.
+    stub = StubAsk(["{}", _patch_reply("backend/broken.py", "VALUE = 41\n")])
     job = FakeJob()
 
     result = toolchain.build(project, tmp_path / "output", job=job, ask=stub)
@@ -694,7 +706,7 @@ def test_quick_ceilings_are_the_spec_numbers():
     assert live_edit.MAX_CALLS == 2
     assert live_edit.MAX_SECONDS == 120
     assert live_edit.MAX_FILES == 2
-    assert len(quickbuild.TEMPLATES) == 10
+    assert len(quickbuild.TEMPLATES) == 11
 
 
 def test_candidate_files_cap_at_two_matches():

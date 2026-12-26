@@ -174,6 +174,11 @@ class Config:
             # (React frontend, npm, the full profile) is the deliberate upgrade,
             # chosen in settings -- not a 2-6 hour surprise on the first try.
             "build_depth": "quick",
+            # AI-Studio shape: in quick mode a brief goes straight to a live
+            # site -- proposal, blueprint, compile, build and serve in one
+            # job, no "yes" gates in between. Turn it off to walk the
+            # proposal/blueprint/program reviews one by one instead.
+            "quick_one_shot": True,
             # deepcopy, not dict(): FAST_MODE_DEFAULTS nests a budgets dict,
             # and a shallow copy would share that dict between every Config
             # instance and the module global -- one tuned budget silently
@@ -240,6 +245,7 @@ class Config:
         self.data.setdefault("domain", "")
         self.data.setdefault("trust_proxy", False)
         self.data.setdefault("build_depth", "quick")
+        self.data.setdefault("quick_one_shot", True)
         # Fast Mode: fill missing keys individually so a config written by an
         # older version picks up new budget entries without losing ones the
         # operator has already tuned.

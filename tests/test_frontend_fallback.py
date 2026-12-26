@@ -78,10 +78,12 @@ def test_the_fallback_renders_a_whole_site(project):
 
     for name, html in pages.items():
         assert html.startswith("<!DOCTYPE html>"), name
-        assert "<header" in html and "built with Lazarus" in html, name
+        assert "<header" in html and "<footer>" in html, name
+        assert "built with Lazarus" not in html, name
+        assert 'id="api"' not in html, name
 
     assert "<form" in pages["frontend/dist/login.html"]
-    assert "<table" in pages["frontend/dist/admin.html"]
+    assert "data-dashboard" in pages["frontend/dist/admin.html"]
 
 
 def test_the_fallback_never_duplicates_existing_slugs(project):
@@ -147,7 +149,7 @@ def test_ensure_replaces_an_api_doc_only_dist(project):
     assert step.ok
     home = (dist / "index.html").read_text("utf-8")
     assert "api probe only" not in home
-    assert "built with Lazarus" in home
+    assert "<footer>" in home
     assert (dist / "login.html").is_file()
     assert (dist / "admin.html").is_file()
 

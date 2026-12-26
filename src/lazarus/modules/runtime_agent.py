@@ -86,17 +86,53 @@ def _find_file_in_traceback(project_src: Path, traceback_text: str) -> str | Non
     return None
 
 
-def _collect_endpoints() -> list[str]:
-    """Endpoints to test. Grows with the blueprint; start with the basics."""
-    paths = [
-        "/",
-        "/admin",
-        "/admin/login",
-        "/api/posts",
-        "/api/categories",
-        "/api/comments",
-    ]
-    return paths
+def _collect_endpoints(project=None) -> list[str]:
+    """
+    Endpoints to test: the blueprint's own routes when it has any.
+
+    The hardcoded blog list was the old behaviour and probed endpoints a
+    site never declared (and missed the ones it did). `/` is always probed.
+    A `{id}` path is probed with `1` -- a 404 there is fine (under 500), a
+    500 is a real finding.
+    """
+    paths: list[str] = ["/"]
+    blueprint_path = getattr(project, "blueprint_path", None) if project is not None else None
+    blueprint: dict = {}
+    if blueprint_path is not None:
+        try:
+            from . import projects
+            blueprint = projects.read_json(blueprint_path, default={}) or {}
+        except Exception:
+            blueprint = {}
+    for row in ((blueprint.get("api") or {}).get("endpoints") or []):
+        if not isinstance(row, dict):
+            continue
+        path = str(row.get("path") or "").strip()
+        if not path.startswith("/"):
+            continue
+        path = re.sub(r"\{[^}]+\}", "1", path)
+        if path not in paths:
+            paths.append(path)
+    for screen in ((blueprint.get("ui") or {}).get("screens") or []):
+        if not isinstance(screen, dict):
+            continue
+        route = str(screen.get("route") or "").strip()
+        if route.startswith("/") and "{" not in route and route not in paths:
+            paths.append(route)
+    if len(paths) == 1:
+        # No blueprint to read (standalone caller): the legacy basics.
+        paths += ["/admin", "/api/posts"]
+    return paths[:24]
+
+
+def _endpoints_for(project) -> list[str]:
+    """Blueprint endpoints when available, else the legacy zero-arg probe."""
+    try:
+        return _collect_endpoints(project)
+    except TypeError:
+        # A caller (or test) that replaced `_collect_endpoints` with a
+        # zero-argument probe keeps working.
+        return _collect_endpoints()
 
 
 def run(project, ask, *, job=None, max_rounds: int | None = None) -> dict:
@@ -145,8 +181,9 @@ def run(project, ask, *, job=None, max_rounds: int | None = None) -> dict:
             break
 
         # Test every endpoint.
+        endpoints = _endpoints_for(project)
         failures: list[tuple[str, int, str]] = []  # (path, status, traceback)
-        for path in _collect_endpoints():
+        for path in endpoints:
             status, body = _get(path)
             if status >= 500 or status == 0:
                 tb = _extract_traceback(body) or f"HTTP {status}"
@@ -179,7 +216,7 @@ def run(project, ask, *, job=None, max_rounds: int | None = None) -> dict:
     # calls -- it is plain HTTP against the local site), not by the count
     # of repairs: a site that still answers 500 is not ok, however many
     # files were rewritten.
-    for path in _collect_endpoints():
+    for path in _endpoints_for(project):
         status, body = _get(path)
         if status >= 500 or status == 0:
             errors.append(f"{path}: still failing after the last restart")

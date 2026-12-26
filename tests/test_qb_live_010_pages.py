@@ -60,6 +60,12 @@ BLUEPRINT = {
          "purpose": "the dishes list"},
         {"id": "dish", "name": "Dish detail", "route": "/dish",
          "purpose": "one dish"},
+        {"id": "form", "name": "Post form", "route": "/dish/new",
+         "purpose": "posts and dishes creation", "template": "form",
+         "entity": "Dish", "actions": ["create"]},
+        {"id": "admin", "name": "Admin dashboard", "route": "/admin",
+         "purpose": "manage dishes", "template": "dashboard",
+         "entity": "Dish", "actions": ["list", "delete"]},
         {"id": "contact", "name": "Contact us", "route": "/contact",
          "purpose": "contact form"},
     ]},
@@ -164,8 +170,9 @@ def test_pages_without_a_readable_endpoint_stay_static(tmp_path):
     menu = pages["frontend/dist/menu.html"]
     assert "<section data-live-endpoint" not in menu, (
         "no section may bind when the blueprint has no readable GET")
-    assert ">#1<" in menu, (
-        "with no endpoint to bind, the honest static body remains")
+    assert ">#1<" not in menu, (
+        "no fake numbered placeholder cards: an empty state instead")
+    assert 'class="status"' in menu
 
 
 def test_every_page_ships_one_live_script_and_stays_escaped(tmp_path):
@@ -176,3 +183,32 @@ def test_every_page_ships_one_live_script_and_stays_escaped(tmp_path):
         assert "<script>alert" not in html, relative
         # the live script must build DOM with textContent, never innerHTML
         assert "innerHTML" not in html, relative
+
+
+def test_no_debug_surfaces_on_user_pages(tmp_path):
+    pages = quickbuild.render_site(_project(tmp_path))
+    for relative, html in sorted(pages.items()):
+        assert 'id="api"' not in html, relative
+        assert "built with Lazarus" not in html, relative
+        assert "nothing to show yet" not in html, relative
+        assert 'onsubmit="return false"' not in html, relative
+
+
+def test_the_form_template_posts_to_the_collection_endpoint(tmp_path):
+    pages = quickbuild.render_site(_project(tmp_path))
+    assert "frontend/dist/dish-2.html" in pages, sorted(pages)
+    form = pages["frontend/dist/dish-2.html"]
+    assert "<form" in form and 'data-collection="/api/orders"' in form
+    assert '<button type="submit"' in form
+    assert "data-item=\"/api/orders/{id}\"" in form
+    assert "<h1>فرم پست</h1>" in form, "RTL title comes from the site language"
+
+
+def test_the_dashboard_template_lists_and_deletes_items(tmp_path):
+    pages = quickbuild.render_site(_project(tmp_path))
+    admin = pages["frontend/dist/admin.html"]
+    assert "data-dashboard" in admin
+    assert 'data-collection="/api/menu"' in admin
+    assert "data-item=\"/api/menu/{id}\"" in admin
+    assert 'data-edit="dish-2.html"' in admin
+    assert "built with Lazarus" not in admin

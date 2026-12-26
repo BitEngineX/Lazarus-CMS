@@ -116,7 +116,9 @@ def test_quickbuild_page_renders_identical_html_for_rtl_and_ltr(monkeypatch) -> 
     assert "<html lang=\"en\"" in ltr_doc
     assert " dir=\"rtl\"" not in ltr_doc
     assert "<html lang=\"en\" dir=\"rtl\">" in rtl_doc
-    # both documents otherwise share the same skeleton
-    ltr_no_dir = ltr_doc.replace("<html lang=\"en\"", "<html")
-    rtl_no_dir = rtl_doc.replace("<html lang=\"en\" dir=\"rtl\"", "<html")
-    assert ltr_no_dir == rtl_no_dir
+    # Both documents share the same skeleton (head, header, main, footer).
+    # The inline script carries localized UI strings, so only the markup
+    # before it is compared.
+    ltr_markup = ltr_doc.replace("<html lang=\"en\"", "<html").split("<script>")[0]
+    rtl_markup = rtl_doc.replace("<html lang=\"en\" dir=\"rtl\"", "<html").split("<script>")[0]
+    assert ltr_markup == rtl_markup
